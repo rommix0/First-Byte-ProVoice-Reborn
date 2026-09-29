@@ -346,7 +346,16 @@ static void dict_edit_cases(const char *dicdir, const char *voicedir)
     list_dict(scb, "mapped2");
     save_digest(scb, "mapped2", 0);
     render(scb, "stacked", "One quokka, two apples; you and me.");
-    sprintf(path, "%s\\ENNBKERN.DIC", voicedir);
+    /* The engine refuses a kernel dictionary by file name alone (and only while
+       the voice's kernel is loaded): if the voice failed to load, DictSave
+       would overwrite the file.  So use a throwaway copy of the kernel. */
+    char kernel[MAX_PATH];
+    sprintf(kernel, "%s\\ENNBKERN.DIC", voicedir);
+    GetTempPathA(sizeof path, path);
+    strcat(path, "fbvtest_kernel");
+    CreateDirectoryA(path, NULL);
+    strcat(path, "\\ENNBKERN.DIC");
+    CopyFileA(kernel, path, FALSE);
     printf("  add kernel %d, save kernel %d\n", DictAdd(scb, W(path)), DictSave(scb, W(path)));
     printf("  new over mapped %d\n", DictNew(scb, NULL));
     list_dict(scb, "new2");
