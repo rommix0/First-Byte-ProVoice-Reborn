@@ -1,0 +1,29 @@
+# ---- build output (recreated by build.sh / coverage.sh)
+/build/
+/cmake-build*/
+*.gcov
+__pycache__/
+/test32/fbsay.exe
+
+# ---- First Byte / Creative files: copyrighted, not redistributed.
+# Put your own copies here to build and run the tests.
+/Monologue 16-bit/
+/Monologue 32-bit/
+/other voices/
+/test32/Voice32/
+# the original engine, patched read-only (tools/fbvpatch.py makes it from
+# Monologue 32-bit/Fbvtv32.dll)
+/test32/Fbvtv32.dll
+# registry settings for the test fonts (test32/make_reg.py makes it from
+# Monologue 32-bit/speech_fonts_install_64bit.reg)
+/test32/provoice_test_install.reg
+
+# ---- made from those files
+# the recompiled engine + converted voices and dictionaries (build.sh,
+# tools/mkvoices.py, tools/dicconv.py)
+/dist/
+# comparison recordings rendered from the voices
+/test32/out/
+
+# logo files
+/logo/

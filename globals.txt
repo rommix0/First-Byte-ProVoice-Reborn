@@ -1,0 +1,150 @@
+# ADDRESS   TYPE        NAME          (arrays: TYPE[N])
+1001c244    BYTE*       g_err_scb     # SCB that allocation failures are reported against
+1001c2b4    BYTE*       g_scb         # SCB of the voice currently being synthesized
+1001c2d0    char[256]   g_assert_buf  # sprintf target of assert_fail
+10016f78    char[256]   g_phon_char @src  # phoneme index -> its (last) symbol character
+10017078    QUEUE*      g_attrib_queue    # freed by synth_get_attribs
+1001ab50    int         g_pitch_set       # pitch setting: (attr-5)*20 above 5, *40 below (\P)
+1001ab58    int         g_pitch_base      # voice base pitch (SPEECH_HDR pitch field)
+1001ab64    int         g_speed_set       # speed setting: attr*10 (\S)
+1001ab68    BYTE[256]   g_phon_index      # symbol character -> phoneme index (0xff = none)
+1001c1a8    int         g_sec_speed       # secondary-stress speed incr; also a bare \[ / \] value
+1001c270    DWORD       g_sample_total    # running total of INST lengths
+1001ab4c    char*       g_phonetics       # phonetic string being synthesized
+1001ab5c    int         g_synth_state     # synth_next_event state (1..5)
+1001ac8c    DWORD       g_inst_idx        # next INST record of the current list, 0xffff = none
+1001ac90    PITCHSEG*   g_pitch_seg       # current pitch segment (in g_attrib_queue)
+1001ac94    int         g_accent_pitch    # bracket accent offset << 6
+1001ac98    int         g_seg_pitch       # contour pitch << 6
+1001c274    DWORD       g_cur_phon
+1001c280    int[12]     g_c280            # 3 x {0, -1, 0, 0}
+1001c2b8    QUEUE*      g_out_queue       # 12-byte records, created by backend_open
+1001c2c0    BYTE        g_c2c0
+1001c2c4    DWORD       g_ticks_per_byte  # 0x3e8000 / (bytes per sample * rate)
+1001c2c8    DWORD       g_c2c8
+1001ac68    SYNEV       g_event           # the event synth_next_event returns
+1001c26c    DWORD       g_prev_phon
+1001ab54    int         g_synth_done      # END token reached
+1001ab60    int         g_pause           # pending \D pause (ms), -1 none, -2 reported
+1001c1a0    int         g_sec_pitch       # secondary-stress pitch incr (also / and \ marks)
+1001c1a4    int         g_de_speed        # destress speed incr
+1001c1ac    int         g_prim_speed      # primary-stress speed incr
+1001c1b8    int         g_de_pitch        # destress pitch incr
+1001c248    int         g_prim_pitch      # primary-stress pitch incr
+10016f74    WORD        g_last_sample     # last sample of the previous period (join smoothing)
+10019a70    PLAYREC     g_play            # waveform being rendered
+10019a90    DWORD       g_out_bytes       # PCM bytes produced
+10019a94    DWORD       g_join_step       # join-fade Q15 step (set by rate; adaptive fade rewrites it)
+10019a98    int         g_reps_left       # repetitions of g_play still to output
+10019aa0    BYTE[4096]  g_wave_buf        # one waveform period after pitch adjustment
+1001aaa0    DWORD       g_join_len        # fixed join-fade length (bytes)
+1001aaa4    DWORD       g_time_base       # byte offset added to event times
+1001aaa8    WORD        g_wave_len        # bytes in g_wave_buf
+1001aaac    int         g_time_target     # duration the phonemes asked for (bytes)
+1001aab0    WORD        g_wave_pos        # bytes of g_wave_buf already delivered
+1001aab8    PLAYREC     g_prev_play       # previous waveform
+1001aad8    int         g_time_actual     # duration actually produced (bytes)
+1001c2bc    DWORD       g_render_done
+10019930    DWORD       g_out_cap         # phonetics output buffer capacity
+10019934    char*       g_out_buf         # phonetics output buffer (grown 0x200 at a time)
+10019938    FBV_JMPBUF  g_out_jmp         # longjmp target when the output buffer cannot grow
+10019978    int         g_fe_last_pitch   # last \nH emitted (-1 none)
+1001997c    int         g_fe_base         # voice base pitch (front end copy)
+10019980    int         g_fe_attr         # pitch-attribute offset
+10019984    DWORD       g_out_len
+10019988    int         g_fe_pitch        # current contour pitch << 8
+100176d4    char*       g_work            # working copy of the text; deleted characters zeroed
+1001aadc    TNODE*      g_nodes           # rule-interpreter node array
+1001aae0    DWORD       g_nodes_arg
+1001aae4    WORD        g_nodes_cap
+1001aae8    INSENT*     g_ins             # recorded insertions
+1001aaec    INSENT**    g_ins_sorted
+1001aaf0    WORD        g_ins_count
+1001aaf4    WORD        g_ins_cap
+1001aaf8    char*       g_tb              # rebuilt text
+1001aafc    WORD        g_tb_cap
+1001ab00    WORD        g_tb_len
+1001bee4    int         g_view_locked
+1001bee8    WORD        g_work_len
+1001beec    char*       g_orig_text
+1001c150    char*       g_view            # text the rules see: g_orig_text or g_work
+1001c160    FBV_JMPBUF  g_fe_jmp          # front end's out-of-memory longjmp target
+1001c2b0    WORD        g_nodes_count
+100174a0    WORD        g_bt_depth        # rep_greedy backtrack stack depth
+1001ae4c    WORD        g_end             # last text position the rules may read
+1001ae50    BYTE        g_rule_ctx        # opcode of the enclosing construct
+1001ae5c    int         g_rep_depth       # nesting of repetitions (nodes recorded at depth 0/1)
+1001ae60    WORD        g_mark60          # set by opcode 0x45
+1001ae68    WORD        g_ae68
+1001ae6c    BYTE*       g_rule_tab        # rule tables (character classes, hashed pattern lists)
+1001ae70    WORD        g_ae70
+1001ae78    WORD        g_mark78          # set by opcode 0x44
+1001ae7c    BYTE*       g_rule_code       # rule programs (continuations are offsets from here)
+1001ae88    WORD[2000]  g_bt_stack        # rep_greedy backtrack positions
+1001be2c    int         g_alt_depth       # nesting of alternations
+1001be30    WORD        g_mark30          # set by opcode 0x46
+1001be38    WORD        g_pos             # current text position
+1001749c    int         g_rules_busy      # a rule pass is in progress
+1001aca0    WORD        g_text_len
+1001aca8    STMTREC[30] g_stmt_stack      # statement nesting (MAX_STATEMENT_NESTING 30)
+1001ae54    int         g_stmt_depth
+1001ae58    WORD        g_stmt            # offset of the current statement in g_rule_code (0xffff = done)
+1001ae64    BYTE*       g_rule_hdr        # rule resource + 10
+1001ae74    WORD        g_ae74
+1001ae80    int         g_scope_flag
+1001be28    WORD        g_scope_start
+1001be34    WORD        g_be34
+1001be40    int         g_rule_result     # exit code of the last rule's output program (0x56 = continue)
+10019990    OFSTRUCT    g_ofs             # OpenFile scratch
+1001c250    DICTREC     g_dict_found      # DictFind result
+1001c260    DICTREC     g_dict_entry      # DictGetEntry result
+10017080    DWORD       g_play_thread_id  # playback thread (CloseSpeech posts 0x708 to it)
+10017088    int         g_speaking        # playback in progress
+1001708c    DWORD       g_msg_thread_id
+10017094    UINT        g_speech_msg      # RegisterWindowMessage("Speech Engine")
+1001c1b4    HANDLE      g_msg_thread      # last message thread started by OpenSpeech
+1001c1c0    char[128]   g_proc_name       # "FB_" + process id
+1001c240    HINSTANCE   g_hinst
+1001c1b0    BYTE*       g_dlg_scb         # SCB of the open settings dialog
+10019a20    FBV_JMPBUF  g_wav_jmp         # WritePhonetics error target
+# ---- playback (waveOut thread + event pump thread) ----
+10016a78    BYTE*[10]      g_vol_tables @src # 8-bit volume maps, indexed with SIGNED samples
+10017500    int            g_end_posted     # pump has posted the end (0x64): no more timers
+1001750c    DWORD          g_pump_param     # play thread handle, handed to the pump thread
+1001be48    WAVEOUTCAPSA   g_wo_caps
+1001be7c    DWORD*         g_play_arg       # {scb, thread handle} of the play thread
+1001be80    WAVEHDR*[4]    g_wavehdr
+1001be90    int            g_wo_playing     # 0 while paused / after reset
+1001be94    int            g_wo_next        # next WAVEHDR to fill
+1001be98    HWAVEOUT       g_hwo
+1001bea0    UINT           g_wo_id
+1001bea4    WORD           g_wo_buflen      # bytes per WAVEHDR (at least 0x2000)
+1001bea8    int            g_pump_started
+1001beac    int            g_pump_running
+1001beb0    int            g_render_eof
+1001beb4    HANDLE         g_play_sem2      # copy of g_play_sem, released by the play thread
+1001beb8    UINT           g_timer_res
+1001bebc    DWORD          g_pump_tid
+1001bec0    HANDLE         g_pump_thread
+1001bec4    int            g_wo_primed      # buffers written before waveOutRestart
+1001bec8    DWORD*         g_pump_arg
+1001becc    DWORD          g_play_tid
+1001bed0    DWORD          g_wo_old_volume
+1001bed4    int            g_volume         # 0..9 (5 = unscaled)
+1001bed8    WORD           g_wo_state       # 0 = a buffer is done (refill), 2/3 close/open, 4 busy
+1001bedc    int            g_play_completed # notify SPEECH_COMPLETE when playback ends
+1001c11c    int            g_pump_state
+1001c120    DWORD          g_timer_code     # message the one-shot timer posts
+1001c124    UINT           g_timer_id
+1001c128    DWORD          g_c128           # (thread ids: written, never read)
+1001c12c    DWORD          g_c12c
+1001c130    HANDLE         g_play_sem       # named g_proc_name: one voice plays at a time
+1001c144    DWORD          g_c144
+1001c148    DWORD          g_c148
+1001c14c    DWORD          g_c14c
+# ---- speech settings dialogs ----
+10019a18    int            g_dlg_pitch
+10019a1c    int            g_dlg_speed
+10019a60    DWORD          g_dlg_font       # combo index = registry enumeration index (kept between dialogs)
+10019a64    int            g_dlg_default_vol # "default volume" checked: volume -1
+10019a68    int            g_dlg_volume
