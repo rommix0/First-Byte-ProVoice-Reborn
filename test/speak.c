@@ -1,45 +1,122 @@
-/* Speak text aloud through an FBVTV32 engine (real waveOut playback).
+/* Speak text aloud, or save it as a WAV file, with FBVTV32.DLL.
 
-     speak ENGINE.DLL FONT "text" [volume 0-9]
+     speak [-o out.wav] VOICE text...
 
-   Say() waits for the completion message on the SCB's notification window,
-   so a (hidden) window is registered for it. */
+   The engine is loaded from speak.exe's own folder (then the usual DLL
+   search path); it finds its voices in the Voices folder beside it. */
 #include <windows.h>
+#include <mmsystem.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef void *SCB;
-typedef SCB (WINAPI *OpenSpeech_t)(HWND, WORD, LPSTR);
-typedef int (WINAPI *CloseSpeech_t)(SCB);
-typedef int (WINAPI *Say_t)(SCB, LPSTR);
-typedef int (WINAPI *SetSpeechParameter_t)(SCB, WORD, LONG);
+typedef SCB   (WINAPI *OpenSpeech_t)(HWND, WORD, LPSTR);
+typedef void  (WINAPI *CloseSpeech_t)(SCB);
+typedef int   (WINAPI *SpeechStatus_t)(SCB);
+typedef int   (WINAPI *Say_t)(SCB, LPSTR);
+typedef int   (WINAPI *SetSpeechParameter_t)(SCB, WORD, LONG);
+typedef LPSTR (WINAPI *NextSentence_t)(SCB, LPSTR);
+typedef LPSTR (WINAPI *TextToPhonetics_t)(SCB, LPSTR, WORD);
+typedef int   (WINAPI *FreePhoneticsBuffer_t)(LPSTR);
+typedef LONG  (__cdecl *OpenBackend_t)(SCB, LPSTR);
+typedef int   (__cdecl *CloseBackend_t)(SCB);
+typedef LONG  (__cdecl *GetPCMdata_t)(SCB, BYTE *, LONG);
+typedef int   (__cdecl *GetFontWaveFormat_t)(SCB, WAVEFORMATEX *);
+
+static HMODULE dll;
+#define GET(name) name##_t name = (name##_t)GetProcAddress(dll, #name); \
+    if (!name) { fprintf(stderr, "FBVTV32.DLL has no " #name "\n"); return 2; }
 
 int main(int argc, char **argv)
 {
-    if (argc < 4) { fprintf(stderr, "usage: speak ENGINE.DLL FONT \"text\" [volume]\n"); return 2; }
-    HMODULE dll = LoadLibraryA(argv[1]);
-    if (!dll) { fprintf(stderr, "LoadLibrary %s failed: %lu\n", argv[1], GetLastError()); return 2; }
-    OpenSpeech_t OpenSpeech = (OpenSpeech_t)GetProcAddress(dll, "OpenSpeech");
-    CloseSpeech_t CloseSpeech = (CloseSpeech_t)GetProcAddress(dll, "CloseSpeech");
-    Say_t Say = (Say_t)GetProcAddress(dll, "Say");
-    SetSpeechParameter_t SetSpeechParameter = (SetSpeechParameter_t)GetProcAddress(dll, "SetSpeechParameter");
-    if (!OpenSpeech || !CloseSpeech || !Say || !SetSpeechParameter) { fprintf(stderr, "missing exports\n"); return 2; }
+    const char *wav = NULL;
+    int a = 1;
+    if (a + 1 < argc && !strcmp(argv[a], "-o"))
+        wav = argv[a + 1], a += 2;
+    if (argc - a < 2) {
+        fprintf(stderr, "usage: speak [-o out.wav] VOICE text...\n");
+        return 2;
+    }
 
-    HWND win = CreateWindowA("STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
-    char font[256], text[4096];
-    lstrcpynA(font, argv[2], sizeof font);         /* (the engine writes to these) */
-    lstrcpynA(text, argv[3], sizeof text);
-    SCB scb = OpenSpeech(NULL, 0, font);
-    int status = scb ? *(int *)((char *)scb + 0x4c) : -1;
-    printf("OpenSpeech(%s): %s status %d\n", argv[2], scb ? "ok" : "NULL", status);
-    if (!scb || status < 0) return 1;
-    SetSpeechParameter(scb, 4, (LONG)win);          /* completion: window, message, wParam */
-    SetSpeechParameter(scb, 5, WM_APP);
-    SetSpeechParameter(scb, 6, 1);
-    if (argc > 4) SetSpeechParameter(scb, 1, atoi(argv[4]));
-    DWORD t = GetTickCount();
-    int r = Say(scb, text);
-    printf("Say: %d after %lu ms, status %d\n", r, GetTickCount() - t, *(int *)((char *)scb + 0x4c));
+    char path[MAX_PATH], *slash;
+    GetModuleFileNameA(NULL, path, sizeof path);
+    if ((slash = strrchr(path, '\\'))) strcpy(slash + 1, "FBVTV32.DLL");
+    if (!(dll = LoadLibraryA(path)) && !(dll = LoadLibraryA("FBVTV32.DLL"))) {
+        fprintf(stderr, "cannot load FBVTV32.DLL (error %lu)\n", GetLastError());
+        return 2;
+    }
+    GET(OpenSpeech) GET(CloseSpeech) GET(SpeechStatus) GET(Say) GET(SetSpeechParameter)
+    GET(NextSentence) GET(TextToPhonetics) GET(FreePhoneticsBuffer)
+    GET(OpenBackend) GET(CloseBackend) GET(GetPCMdata) GET(GetFontWaveFormat)
+
+    /* the engine writes to both strings: pass copies */
+    char voice[256];
+    lstrcpynA(voice, argv[a++], sizeof voice);
+    size_t len = 1;
+    for (int i = a; i < argc; i++) len += strlen(argv[i]) + 1;
+    char *text = calloc(len, 1);
+    for (int i = a; i < argc; i++) {
+        if (i > a) strcat(text, " ");
+        strcat(text, argv[i]);
+    }
+
+    SCB scb = OpenSpeech(NULL, 8, voice);         /* 8: errors as codes, no message boxes */
+    int status = scb ? SpeechStatus(scb) : -112;
+    if (status < 0 && status != -200) {           /* -200: voice without its dictionary */
+        fprintf(stderr, "cannot open voice %s (error %d)\n", argv[a - 1], status);
+        return 1;
+    }
+
+    int r = 0;
+    if (!wav) {
+        /* Say returns on the completion message, sent to a window of ours */
+        HWND win = CreateWindowA("STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+        SetSpeechParameter(scb, 4, (LONG)win);
+        SetSpeechParameter(scb, 5, WM_APP);
+        SetSpeechParameter(scb, 6, 1);
+        r = Say(scb, text);
+        if (r) fprintf(stderr, "speech failed (error %d)\n", r);
+    } else {
+        FILE *f = fopen(wav, "wb");
+        if (!f) { perror(wav); return 1; }
+        WAVEFORMATEX wf = {0};
+        GetFontWaveFormat(scb, &wf);
+        DWORD fmtlen = 16, data = 0, riff;
+        fwrite("RIFF\0\0\0\0WAVEfmt ", 1, 16, f);   /* sizes are filled in at the end */
+        fwrite(&fmtlen, 4, 1, f);
+        fwrite(&wf, 1, fmtlen, f);
+        fwrite("data\0\0\0\0", 1, 8, f);
+
+        /* sentence by sentence, as Say does */
+        static BYTE buf[32768];
+        for (LPSTR s = NextSentence(scb, text); s; s = NextSentence(scb, NULL)) {
+            LPSTR phon = TextToPhonetics(scb, s, 0);
+            if (!phon) continue;
+            if ((r = OpenBackend(scb, phon)) == 0) {
+                LONG n;
+                while ((n = GetPCMdata(scb, buf, sizeof buf)) > 0) {
+                    fwrite(buf, 1, n, f);
+                    data += n;
+                }
+                CloseBackend(scb);
+            } else
+                fprintf(stderr, "rendering failed (error %d)\n", r);
+            FreePhoneticsBuffer(phon);
+            if (r) break;
+        }
+        riff = 4 + 8 + fmtlen + 8 + data;
+        fseek(f, 4, SEEK_SET);
+        fwrite(&riff, 4, 1, f);
+        fseek(f, 12 + 8 + fmtlen + 4, SEEK_SET);
+        fwrite(&data, 4, 1, f);
+        fclose(f);
+        if (!r)
+            printf("%s: %.1f s, %lu Hz %u-bit\n", wav,
+                   wf.nAvgBytesPerSec ? (double)data / wf.nAvgBytesPerSec : 0.0,
+                   wf.nSamplesPerSec, wf.wBitsPerSample);
+    }
     CloseSpeech(scb);
+    free(text);
     return r ? 1 : 0;
 }

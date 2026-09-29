@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the decompiled FBVTV32 engine and check it against the original.
 #   sh build.sh            full check; if everything is identical, copies the
-#                          engine to dist/ (the deliverable: FBVTV32.DLL + Voices\)
+#                          engine and speak.exe to dist/ (the deliverable:
+#                          FBVTV32.DLL, speak.exe, Voices\)
 #   sh build.sh --quick    short corpus (one text per font), no playback/dialogs,
 #                          dist/ left alone
 #
@@ -20,9 +21,11 @@ python tools/fbvsa.py $ENGINE
 mkdir -p build/standalone
 
 # the test programs (they load an engine DLL by path)
-for t in fbvtest playtest speak voicetest; do
+for t in fbvtest playtest voicetest; do
     $BIN/gcc $CFLAGS -o build/$t.exe test/$t.c
 done
+# speak uses the FBVTV32.DLL beside it
+$BIN/gcc $CFLAGS -o build/standalone/speak.exe test/speak.c
 
 # the recompiled engine
 $BIN/windres standalone/fbvtv32.rc -O coff -o build/standalone/fbvtv32.res.o
@@ -54,8 +57,8 @@ if [ -z "$QUICK" ]; then
     build/playtest.exe build/standalone/FBVTV32.DLL > build/play_standalone.txt
     check standalone build/play_orig.txt build/play_standalone.txt
     # every check passed (check exits otherwise): publish the engine
-    cp -f build/standalone/FBVTV32.DLL dist/FBVTV32.DLL
-    echo "dist/FBVTV32.DLL updated"
+    cp -f build/standalone/FBVTV32.DLL build/standalone/speak.exe dist/
+    echo "dist/FBVTV32.DLL, dist/speak.exe updated"
 else
-    echo "(--quick: dist/FBVTV32.DLL not updated)"
+    echo "(--quick: dist/ not updated)"
 fi

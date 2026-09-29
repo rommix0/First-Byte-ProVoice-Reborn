@@ -67,8 +67,12 @@ This produces `cmake-build/FBVTV32.DLL` and the test programs. To use the DLL, p
 `Voices` folder next to it (see [API.md](API.md#setup)), then try it:
 
 ```sh
-cmake-build/speak.exe cmake-build/FBVTV32.DLL ESNB1K8 "Hello, world."
+cmake-build/speak.exe ESNB1K8 "Hello, world."
+cmake-build/speak.exe -o hello.wav ESNB1K8 "Hello, world."
 ```
+
+`speak` uses the `FBVTV32.DLL` in its own folder; `-o` saves a WAV file instead of
+playing.
 
 ## Verifying against the original
 
