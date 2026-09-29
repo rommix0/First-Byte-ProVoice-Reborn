@@ -31,6 +31,10 @@ Notes for AI agents and contributors. For what the project is and how to build i
   upper-case the voice name in place; `DictNumEntries`/`GetMarkerType` set only the low
   word/byte; `DictDelete` shifts one entry too many; an entry inserted with NULL phonetics
   points past its string pool. Comments in `src/` mark each such case.
+- **Additions are opt-in and off by default**, so the comparison with the original still
+  holds. They are tested separately: parameter 22, the sentence pause (see `API.md`),
+  is tested by `test/pausetest.c`. `fbvtest` skips it. Mark added code with "added" or
+  "not in the original".
 - **Voices are converted as-is**, for posterity: never clean up audio (8-bit hiss is in
   the recordings) or substitute First Byte's later retuned values.
 - **Never write into a voice folder from a test.** The engine recognizes a kernel

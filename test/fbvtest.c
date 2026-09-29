@@ -205,6 +205,8 @@ static void font_cases(const char *font, int quick)
             render(scb, tag, texts[0]);
         }
         for (WORD id = 0; id < 33; id++) {
+            if (id == 22)          /* an addition (sentence pause): see pausetest */
+                continue;
             /* some ids (e.g. the wave format) fill more than a LONG */
             static LONG buf[64];
             memset(buf, 0x5a, sizeof buf);
@@ -258,10 +260,20 @@ static void sync_cases(const char *font, char *text)
 
 static int printable(const char *s);
 
-/* `canon`: the dictionary holds an entry inserted without phonetics, whose
-   phonetics pointer runs past its pool (engine bug), so DictSave writes
-   whatever heap bytes follow; hash each entry's type, word and printable
-   phonetic prefix instead of the raw file */
+/* dict_edit_cases inserts this word without phonetics: its phonetics
+   pointer then runs past the dictionary's string pool (engine bug), into
+   whatever the heap holds, which differs from run to run, even for the
+   original.  Its phonetics are never printed or hashed. */
+static const char *const UNDEFINED_WORD = "BANANA";
+
+static const char *defined_phon(const char *word, const char *phon)
+{
+    return strcmp(word, UNDEFINED_WORD) ? phon : "(undefined)";
+}
+
+/* `canon`: the dictionary holds UNDEFINED_WORD, so DictSave writes heap
+   bytes for it; hash each entry's type, word and printable phonetic prefix
+   (none for UNDEFINED_WORD) instead of the raw file */
 static void save_digest(SCB scb, const char *tag, int canon)
 {
     char tmp[MAX_PATH];
@@ -287,9 +299,9 @@ static void save_digest(SCB scb, const char *tag, int canon)
             const BYTE *e = d + 4 + 10 * i;
             DWORD w = pool + *(const DWORD *)(e + 2), p = pool + *(const DWORD *)(e + 6);
             if (w >= got || p >= got || len > (int)sizeof c - 600) break;
+            const char *ph = defined_phon((const char *)d + w, (const char *)d + p);
             len += sprintf(c + len, "|%u %.200s=%.*s", *(const WORD *)e, (const char *)d + w,
-                           printable((const char *)d + p) > 200 ? 200 : printable((const char *)d + p),
-                           (const char *)d + p);
+                           printable(ph) > 200 ? 200 : printable(ph), ph);
         }
         printf("  save %s -> %d: %u entries fnv %016llx\n", tag, r, n, fnv(c, len, 0xcbf29ce484222325ULL));
         return;
@@ -310,9 +322,8 @@ static void list_dict(SCB scb, const char *tag)
     printf("  %s: %lu entries:", tag, n);
     for (DWORD i = 0; i <= n && i < 40; i++) {
         DICTREC *r = DictGetEntry(scb, (WORD)i);
-        /* (after DictNew over a stack, an entry inserted without phonetics
-           points past its pool: print only the printable prefix) */
-        if (r) printf(" %s=%.*s/%u", r->word, printable(r->phon), r->phon, r->type);
+        const char *ph = r ? defined_phon(r->word, r->phon) : NULL;
+        if (r) printf(" %s=%.*s/%u", r->word, printable(ph), ph, r->type);
         else printf(" [%lu:null]", i);
     }
     printf("\n");

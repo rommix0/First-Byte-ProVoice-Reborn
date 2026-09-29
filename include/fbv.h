@@ -19,6 +19,9 @@
 #define SCB_P_H_INST     0x244   /* HGLOBAL * of INST */
 #define SCB_P_H_PCMD     0x24c   /* HGLOBAL * of PCMD */
 #define SCB_HDR          0x39c   /* SPEECHHDR * */
+/* Not in the original (whose SCB is 0x3bc bytes): */
+#define SCB_SENT_PAUSE   0x3bc   /* int: sentence pause in ms, -1 = original (parameter 22) */
+#define SCB_SIZE         0x3c0
 
 typedef struct {           /* SPEECH_HDR resource, 32-bit font layout */
     DWORD flags;           /* bit 2 = delta-compressed PCM */

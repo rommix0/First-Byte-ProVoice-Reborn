@@ -21,7 +21,7 @@ python tools/fbvsa.py $ENGINE
 mkdir -p build/standalone
 
 # the test programs (they load an engine DLL by path)
-for t in fbvtest playtest voicetest; do
+for t in fbvtest playtest voicetest pausetest; do
     $BIN/gcc $CFLAGS -o build/$t.exe test/$t.c
 done
 # speak uses the FBVTV32.DLL beside it
@@ -51,6 +51,11 @@ echo "engine oracle:"
 build/fbvtest.exe "$@" build/FBVTV32.DLL > build/digest_orig.txt
 build/fbvtest.exe "$@" build/standalone/FBVTV32.DLL > build/digest_standalone.txt
 check standalone build/digest_orig.txt build/digest_standalone.txt
+# additions to the original (off by default, so not covered above)
+echo "additions:"
+build/pausetest.exe build/standalone/FBVTV32.DLL > build/pausetest.txt ||
+    { cat build/pausetest.txt; exit 1; }
+echo "  sentence pauses: $(tail -1 build/pausetest.txt)"
 if [ -z "$QUICK" ]; then
     echo "playback + dialog oracle:"
     build/playtest.exe build/FBVTV32.DLL > build/play_orig.txt

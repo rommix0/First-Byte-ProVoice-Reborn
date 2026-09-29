@@ -2,7 +2,8 @@
    Parameter ids here run 1..21 (the PrimoVOX header's enum starts at 0):
    1 volume (SCB +8), 2 pitch (+0), 3 speed (+4), 4..18 the notification
    windows/messages (+0x10..+0x48), 19 font version (read-only),
-   20 base pitch (+0x3b8), 21 (+0xc). */
+   20 base pitch (+0x3b8), 21 wave device (+0xc).  22, the sentence pause,
+   is an addition (not in the original). */
 #include "../include/fbv.h"
 
 static DWORD natural_pitch(BYTE *scb)
@@ -40,6 +41,11 @@ int __stdcall SetSpeechParameter(BYTE *scb, WORD id, LONG v)
     case 21:
         SCBF(scb, LONG, 0xc) = v;
         return 0;
+    case 22:                                      /* added: see src/intonation.c */
+        if (v < -1 || v > 10000)
+            return -2;
+        SCBF(scb, LONG, SCB_SENT_PAUSE) = v;
+        return 0;
     default:
         if (id >= 4 && id <= 18) {
             SCBF(scb, LONG, 0x10 + 4 * (id - 4)) = v;
@@ -59,6 +65,7 @@ int __stdcall GetSpeechParameter(BYTE *scb, WORD id, LONG *v)
     case 19: *v = (LONG)((DWORD)(WORD)SCBF(scb, int, 0x54) << 16 | (WORD)SCBF(scb, int, 0x50)); return 0;
     case 20: *v = SCBF(scb, LONG, 0x3b8); return 0;
     case 21: *v = SCBF(scb, LONG, 0xc); return 0;
+    case 22: *v = SCBF(scb, LONG, SCB_SENT_PAUSE); return 0;
     default:
         if (id >= 4 && id <= 18) {
             *v = SCBF(scb, LONG, 0x10 + 4 * (id - 4));

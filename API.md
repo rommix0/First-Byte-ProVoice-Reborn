@@ -128,6 +128,14 @@ return -1 for an unknown id, -2 for a value out of range, -3 for a read-only one
 | 19 | Font version (read-only; major in the high word) |
 | 20 | Base pitch in Hz (up to 3× the voice's natural pitch) |
 | 21 | Wave output device id (default -1 = `WAVE_MAPPER`) |
+| 22 | Sentence pause in ms, 0..10000; default -1 = the original's behavior. *Not in the original engine.* |
+
+**Sentence pauses (22).** The original pauses 500 ms only at the end of each
+`TextToPhonetics` call. Sentences converted together run on, and in the older voices
+(XEN11K8, XEM11K8, XEF11K8, XEN22K16, ENX22K16, EFX22K16) a period gets no pause at all.
+With parameter 22 set, `TextToPhonetics` converts sentence by sentence, and every
+sentence ends with a pause of that length. XGE11K8's rules don't mark sentences, so it
+can't be fixed this way.
 
 | Function | Description |
 |---|---|

@@ -1,9 +1,11 @@
 /* Speak text aloud, or save it as a WAV file, with FBVTV32.DLL.
 
-     speak [-o out.wav] VOICE text...
+     speak [-o out.wav] [-p ms] VOICE text...
 
-   The engine is loaded from speak.exe's own folder (then the usual DLL
-   search path); it finds its voices in the Voices folder beside it. */
+   -p sets the pause after each sentence (parameter 22; default 500 ms,
+   -1 = the original engine's pauses).  The engine is loaded from speak.exe's
+   own folder (then the usual DLL search path); it finds its voices in the
+   Voices folder beside it. */
 #include <windows.h>
 #include <mmsystem.h>
 #include <stdio.h>
@@ -31,11 +33,15 @@ static HMODULE dll;
 int main(int argc, char **argv)
 {
     const char *wav = NULL;
+    LONG pause = 500;
     int a = 1;
-    if (a + 1 < argc && !strcmp(argv[a], "-o"))
-        wav = argv[a + 1], a += 2;
+    for (; a + 1 < argc && argv[a][0] == '-' && argv[a][1] && !argv[a][2]; a += 2) {
+        if (argv[a][1] == 'o') wav = argv[a + 1];
+        else if (argv[a][1] == 'p') pause = atol(argv[a + 1]);
+        else break;
+    }
     if (argc - a < 2) {
-        fprintf(stderr, "usage: speak [-o out.wav] VOICE text...\n");
+        fprintf(stderr, "usage: speak [-o out.wav] [-p ms] VOICE text...\n");
         return 2;
     }
 
@@ -67,6 +73,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "cannot open voice %s (error %d)\n", argv[a - 1], status);
         return 1;
     }
+    if (SetSpeechParameter(scb, 22, pause))
+        fprintf(stderr, "sentence pause %ld ignored (-1..10000 ms)\n", pause);
 
     int r = 0;
     if (!wav) {

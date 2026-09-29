@@ -364,8 +364,9 @@ BYTE *__stdcall OpenSpeech(HWND hwnd, WORD mode, char *font)
     strcpy(g_proc_name, "FB_");
     strcat(g_proc_name, pid);
     msg_thread_start();
-    scb = mem_alloc_shared(0x3bc);
+    scb = mem_alloc_shared(SCB_SIZE);             /* (0x3bc in the original) */
     g_err_scb = scb;
+    SCBF(scb, int, SCB_SENT_PAUSE) = -1;          /* added: original sentence pauses */
     SCBF(scb, int, 0) = 5;                        /* pitch */
     SCBF(scb, int, 4) = 5;                        /* speed */
     SCBF(scb, int, 8) = -1;

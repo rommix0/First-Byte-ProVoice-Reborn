@@ -151,10 +151,28 @@ out:
     return kind;
 }
 
+/* Added (parameter 22): a sentence pause of `ms`; 0 = none. */
+static void sentence_pause(int ms)
+{
+    char buf[16];
+    if (ms <= 0)
+        return;
+    fe_emit_pitch(0);
+    sprintf(buf, "\\D%dM ", ms);
+    out_puts(buf);
+}
+
 /* Build the final phonetic string.  mode 0: add the sentence pitch contour
    (declining from 70% to 20% of the voice's range per sentence; questions
    end at 90%) and pauses (\d: 250 ms, sentence end: 500 ms).  Other modes
-   only drop the markup.  Returns the new buffer, or NULL. */
+   only drop the markup.  Returns the new buffer, or NULL.
+
+   The original pauses only once, at the end, and only if phonemes follow
+   the last sentence mark (\bN): sentences converted together run on, and
+   in the older voices, whose rules put the next sentence's mark right after
+   a period, a period gets no pause at all.  With the sentence pause set
+   (parameter 22, SCB_SENT_PAUSE >= 0) every sentence mark and the end get
+   that pause instead, when phonemes came since the last one. */
 // @10001090
 char *__stdcall fe_intonation(char *phon, WORD mode)
 {
@@ -163,6 +181,7 @@ char *__stdcall fe_intonation(char *phon, WORD mode)
     HGLOBAL hres;
     DWORD unused[2];
     int ch, words, slope, top, mid, low, fin, pos, stop, span, tone = 0;
+    int pause, since = 0;                         /* added: parameter 22 */
 
     g_out_buf = NULL;
     if (FBV_SETJMP(g_out_jmp))
@@ -186,6 +205,7 @@ char *__stdcall fe_intonation(char *phon, WORD mode)
         return g_out_buf;
     }
 
+    pause = SCBF(g_err_scb, int, SCB_SENT_PAUSE);
     font = SCBF(g_err_scb, HMODULE, 0x15c);
     hres = LoadResource(font, FindResourceA(font, MAKEINTRESOURCE(256), "SPEECH_HDR"));
     if (!hres || !LockResource(hres))
@@ -217,6 +237,7 @@ char *__stdcall fe_intonation(char *phon, WORD mode)
     while (end > p) {
         switch (fe_next_item(&p, &ch)) {
         case 1:                                   /* phoneme: step down the contour */
+            since++;
             if (++pos == stop) {                  /* question: start the final rise */
                 fe_emit_pitch(0);
                 span = words - stop;
@@ -228,6 +249,10 @@ char *__stdcall fe_intonation(char *phon, WORD mode)
             g_fe_pitch -= slope;
             break;
         case 2:                                   /* \bN: new sentence */
+            if (pause >= 0 && since) {
+                sentence_pause(pause);
+                since = 0;
+            }
             fe_emit_pitch(0);
             words = fe_count_phonemes(p);
             if (!words)
@@ -277,7 +302,10 @@ char *__stdcall fe_intonation(char *phon, WORD mode)
             break;
         }
     }
-    if (words > 0) {
+    if (pause >= 0) {
+        if (since)
+            sentence_pause(pause);
+    } else if (words > 0) {
         fe_emit_pitch(0);
         sprintf(buf, "\\D%dM ", 500);
         out_puts(buf);

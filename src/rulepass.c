@@ -337,9 +337,9 @@ WORD __cdecl text_classify(const char *s, WORD mask)
 /* Text -> ProVoice phonetics: run the font's rule passes (each selected by
    the kinds of text present), then the intonation pass.  mode 1 gives
    dictionary-style phonetics without intonation.  The result is shared
-   memory the caller frees with FreePhoneticsBuffer. */
-// @10007ea0
-char *__stdcall TextToPhonetics(BYTE *scb, char *text, WORD mode)
+   memory the caller frees with FreePhoneticsBuffer.  (The original
+   TextToPhonetics; see below.) */
+static char *text_to_phonetics(BYTE *scb, char *text, WORD mode)
 {
     char *buf, *next = NULL, *res, *out;
     const WORD *sel, *mask;
@@ -388,4 +388,71 @@ char *__stdcall TextToPhonetics(BYTE *scb, char *text, WORD mode)
     strcpy(out, res);
     mem_free(res);
     return out;
+}
+
+/* Added (parameter 22): convert `text` sentence by sentence, as Say does, so
+   every sentence gets its contour and its end pause (the current voices'
+   rules mark only the start of the whole text).  The sentences are found
+   with the font's sentence rules like NextSentence, but without touching
+   NextSentence's position in the SCB, which Say may be using. */
+static char *text_to_phonetics_by_sentence(BYTE *scb, char *text)
+{
+    char *copy, *p, *cut, *ph, *all = NULL, *out;
+    size_t len = 0, rest;
+    int n;
+    char saved;
+
+    g_err_scb = scb;
+    copy = mem_alloc(strlen(text) + 1);
+    if (!copy)
+        return NULL;
+    strcpy(copy, text);
+    for (p = copy; *p; p += n) {
+        rule_pass(p, LockResource(SCBF(scb, HGLOBAL, 0x22c)), &cut);
+        n = (int)strlen(cut);
+        mem_free(cut);
+        if (SCBF(scb, int, 0x50) == -1)          /* old fonts: rule padding */
+            n -= 2;
+        rest = strlen(p);
+        if (n <= 0) {                             /* (NextSentence skips a character) */
+            n = 1;
+            continue;
+        }
+        if ((size_t)n > rest)
+            n = (int)rest;
+        saved = p[n];
+        p[n] = 0;
+        ph = text_to_phonetics(scb, p, 0);
+        p[n] = saved;
+        if (!ph)
+            continue;
+        all = mem_realloc(all, len + strlen(ph) + 2);
+        if (!all) {
+            mem_free(ph);
+            break;
+        }
+        if (len)
+            all[len++] = ' ';
+        strcpy(all + len, ph);
+        len += strlen(ph);
+        mem_free(ph);
+    }
+    mem_free(copy);
+    if (!all)
+        return NULL;
+    out = mem_alloc_shared(len + 1);
+    strcpy(out, all);
+    mem_free(all);
+    return out;
+}
+
+/* With the sentence pause set (parameter 22), mode 0 converts sentence by
+   sentence; otherwise exactly the original. */
+// @10007ea0
+char *__stdcall TextToPhonetics(BYTE *scb, char *text, WORD mode)
+{
+    if (mode == 0 && SCBF(scb, int, SCB_SENT_PAUSE) >= 0
+        && text && *text && strlen(text) < 0x2000 && SCBF(scb, int, 0x15c))
+        return text_to_phonetics_by_sentence(scb, text);
+    return text_to_phonetics(scb, text, mode);
 }

@@ -17,7 +17,7 @@ if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     message(FATAL_ERROR "FBVTV32 needs GCC or Clang (MinGW-w64); MSVC is not supported")
 endif()
 
-option(FBV_BUILD_TESTS "Build the test programs (fbvtest, playtest, speak, voicetest)" ON)
+option(FBV_BUILD_TESTS "Build the test programs (fbvtest, playtest, pausetest, speak, voicetest)" ON)
 set(FBV_ORIGINAL_DLL "" CACHE FILEPATH "Original Fbvtv32.dll, for the `regen` target")
 
 # the flags the engine was verified with (build.sh), whatever the build type
@@ -41,7 +41,7 @@ target_link_libraries(fbvtv32 PRIVATE winmm)
 
 # ---- test programs (they load an engine DLL by path)
 if(FBV_BUILD_TESTS)
-    foreach(t fbvtest playtest speak voicetest)
+    foreach(t fbvtest playtest pausetest speak voicetest)
         add_executable(${t} test/${t}.c)
         target_compile_options(${t} PRIVATE ${FBV_CFLAGS})
     endforeach()

@@ -18,6 +18,7 @@ original:
   DOS voices of Dr. Sbaitso and SmoothTalker 2.2, into 32-bit ProVoice voices.
 
 Otherwise the engine behaves exactly like the original: same 39 exports, same output.
+The one addition, an adjustable sentence pause, is off by default.
 Its test suite checks the recompiled DLL against the original byte for byte (every
 voice, phonetic command, dictionary operation, playback and the settings dialogs).
 
@@ -71,8 +72,9 @@ cmake-build/speak.exe ESNB1K8 "Hello, world."
 cmake-build/speak.exe -o hello.wav ESNB1K8 "Hello, world."
 ```
 
-`speak` uses the `FBVTV32.DLL` in its own folder; `-o` saves a WAV file instead of
-playing.
+`speak` uses the `FBVTV32.DLL` in its own folder. `-o` saves a WAV file instead of
+playing, and `-p ms` sets the pause after each sentence (default 500; `-1` = the
+original engine's pauses, see [API.md](API.md#parameters)).
 
 ## Verifying against the original
 
