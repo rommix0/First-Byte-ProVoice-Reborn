@@ -176,5 +176,79 @@ class Corpus(unittest.TestCase):
         self.assertEqual(A.font_dictionaries(DONOR), ('ENNBKERN.DIC', 'FBVN_EN.DIC'))
 
 
+def P(*labels, step=0.1):
+    """TextGrid phones at `step` second intervals."""
+    return [(i * step, (i + 1) * step, l) for i, l in enumerate(labels)]
+
+
+def T(s, stressed=''):
+    return [(c, c in stressed) for c in s]
+
+
+class Align(unittest.TestCase):
+    def test_exact(self):
+        import fbvalign as A
+        segs, cost = A.align(P('', 'HH', 'AY1', ''), T('hY', 'Y'))
+        self.assertEqual([s.sym for s in segs], ['$', 'h', 'Y', '$'])
+        self.assertEqual(cost, 0)
+        self.assertTrue(all(s.usable for s in segs))
+        self.assertTrue(segs[2].stressed)
+        self.assertAlmostEqual(segs[2].t0, 0.2)
+
+    def test_affricate_split(self):
+        import fbvalign as A
+        segs, cost = A.align(P('CH', 'ER1', 'CH'), T('TSRTS'))
+        self.assertEqual(cost, 0)
+        self.assertEqual([s.sym for s in segs], list('TSRTS'))
+        self.assertTrue(segs[0].split and not segs[1].split)
+        self.assertAlmostEqual(segs[0].t1, 0.055)
+        self.assertAlmostEqual(segs[1].t0, 0.055)
+
+    def test_merge(self):
+        import fbvalign as A
+        segs, cost = A.align(P('B', 'AA1', 'T', 'AH0', 'L'), T('baXL'))
+        self.assertEqual(cost, 0)
+        self.assertEqual([s.sym for s in segs], list('baXL'))
+        self.assertAlmostEqual(segs[3].t0, 0.3)
+        self.assertAlmostEqual(segs[3].t1, 0.5)
+
+    def test_engine_phoneme_without_segment(self):
+        import fbvalign as A
+        segs, cost = A.align(P('S', 'T', 'AA1', 'P'), T('staPs'))
+        self.assertAlmostEqual(cost, 3 / 5)
+        self.assertEqual([s.sym for s in segs], list('staP'))
+        self.assertFalse(segs[3].usable)            # next to the gap
+        self.assertTrue(segs[2].usable)
+
+    def test_segment_without_phoneme(self):
+        import fbvalign as A
+        segs, cost = A.align(P('S', 'T', 'AA1', 'P'), T('saP'))
+        self.assertEqual([s.sym for s in segs], list('s?aP'))
+        self.assertEqual([s.usable for s in segs], [False, False, False, True])
+
+    def test_near_substitution_is_unusable(self):
+        import fbvalign as A
+        segs, cost = A.align(P('IY1'), T('E'))
+        self.assertEqual(cost, 1)
+        self.assertFalse(segs[0].usable)
+
+    def test_known_labels_and_symbols(self):
+        import fbvalign as A
+        for lab in ('', 'spn', 'AH0', 'AY1', 'CH', 'JH', 'NG', 'ZH'):
+            self.assertTrue(A.known_label(lab), lab)
+        self.assertFalse(A.known_label('XX1'))
+        self.assertLessEqual(A.compat_symbols(), set(US))
+
+    def test_refine_split_finds_frication(self):
+        import fbvalign as A
+        sr = 16000
+        rng = np.random.default_rng(0)
+        x = np.concatenate([rng.normal(0, 0.001, int(0.06 * sr)), rng.normal(0, 0.3, int(0.04 * sr))])
+        segs = [A.Seg('T', 0.0, 0.055, split=True), A.Seg('S', 0.055, 0.1)]
+        A.refine_splits(segs, x, sr)
+        self.assertAlmostEqual(segs[0].t1, 0.06, delta=0.0051)
+        self.assertEqual(segs[0].t1, segs[1].t0)
+
+
 if __name__ == '__main__':
     unittest.main()

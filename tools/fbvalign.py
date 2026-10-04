@@ -184,3 +184,155 @@ def parse_phonetics(s, symbols):
             stress = False
         i += 1
     return out
+
+
+# ---------------------------------------------------------------- alignment
+
+# TextGrid phone (exact label first, then without its stress digit) -> the
+# ProVoice phonemes the front-end may write for it.  ProVoice: i I + ! E @ ^
+# % a U u o c R Y e O A & = IY IH short-IY IX EH AE AH AX AA UH UW OW AO ER AY
+# EY OY AW unstressed-ER; L syllabic/dark l; X flap; P T K aspirated and
+# p t k unaspirated stops; D H S Z h N = DH TH SH ZH HH NG.
+COMPAT = {
+    'AA': 'ac', 'AE': '@E', 'AH0': '%^!I&', 'AH': '^%', 'AO': 'ca', 'AW': 'A', 'AY': 'Y',
+    'EH': 'E@I', 'ER0': '&R%', 'ER': 'R&', 'EY': 'eE', 'IH0': '!I%+i', 'IH': 'I!i',
+    'IY0': '+i!I', 'IY': 'i+', 'OW': 'o', 'OY': 'O', 'UH': 'Uu', 'UW0': 'u%U', 'UW': 'uU',
+    'B': 'bp', 'D': 'dXt', 'DH': 'Dd', 'F': 'f', 'G': 'gk', 'HH': 'h', 'K': 'Kk',
+    'L': 'lL', 'M': 'm', 'N': 'n', 'NG': 'Nn', 'P': 'Pp', 'R': 'rR&', 'S': 's', 'SH': 'S',
+    'T': 'TtX', 'TH': 'H', 'V': 'v', 'W': 'w', 'Y': 'y', 'Z': 'zs', 'ZH': 'Z',
+}
+# one TextGrid phone -> two phonemes: the engine has no affricates (CH -> TS, JH -> dZ)
+SPLITS = {'CH': ('Tt', 'S'), 'JH': ('d', 'Z')}
+# two TextGrid phones (exact label, base label) -> one phoneme
+MERGES = {('AH0', 'L'): 'L', ('IH0', 'L'): 'L', ('AH0', 'R'): '&R', ('ER0', 'R'): '&R'}
+ARPA_VOWELS = set('AA AE AH AO AW AY EH ER EY IH IY OW OY UH UW'.split())
+SILENCE_LABELS = ('', 'sil', 'sp')
+SUBST_NEAR, SUBST_FAR, GAP = 1, 3, 3
+SPLIT_AT = 0.55       # CH/JH closure share, before refine_splits finds the frication
+MAX_COST = 0.5        # per engine phoneme; worse utterances are dropped
+
+
+def _base(label):
+    return label.rstrip('012')
+
+
+def known_label(label):
+    """True for TextGrid phone labels the alignment tables cover."""
+    return label in SILENCE_LABELS or label == 'spn' or label in COMPAT \
+        or _base(label) in COMPAT or _base(label) in SPLITS
+
+
+def compat_symbols():
+    """Every ProVoice symbol the alignment tables can produce (a donor must have them all)."""
+    return set(''.join(COMPAT.values())) | {c for pair in SPLITS.values() for s in pair for c in s} \
+        | set(''.join(MERGES.values()))
+
+
+def _subst(label, sym):
+    if sym in COMPAT.get(label, COMPAT.get(_base(label), '')):
+        return 0
+    return SUBST_NEAR if (_base(label) in ARPA_VOWELS) == (sym in VOWELS) else SUBST_FAR
+
+
+def align(phones, toks):
+    """Align TextGrid phones [(t0, t1, label)] to engine phonemes
+    [(sym, stressed)] -> ([Seg], cost per engine phoneme).
+
+    Moves: TextGrid silence -> '$' (free; silence never takes a phoneme);
+    1:1 (0 if the label allows the phoneme, 1 within vowels or within
+    consonants, else 3); CH/JH -> two phonemes (0); AH0 L -> L and similar
+    merges (0); a phone with no phoneme -> '?' (3); a phoneme with no phone
+    (3).  Only exact matches stay usable, and so do not the neighbours of a gap."""
+    n, m = len(phones), len(toks)
+    lab = [p[2] for p in phones]
+    INF = float('inf')
+    D = [[INF] * (m + 1) for _ in range(n + 1)]
+    back = [[None] * (m + 1) for _ in range(n + 1)]
+    D[0][0] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            d = D[i][j]
+            if d == INF:
+                continue
+            steps = []
+            if i < n and lab[i] in SILENCE_LABELS:
+                steps.append((i + 1, j, 0, 'sil'))
+            else:
+                if i < n:
+                    steps.append((i + 1, j, GAP, 'skip'))
+                if j < m:
+                    steps.append((i, j + 1, GAP, 'del'))
+                if i < n and j < m:
+                    steps.append((i + 1, j + 1, _subst(lab[i], toks[j][0]), 'match'))
+                if i < n and j + 1 < m and _base(lab[i]) in SPLITS:
+                    a, b = SPLITS[_base(lab[i])]
+                    if toks[j][0] in a and toks[j + 1][0] in b:
+                        steps.append((i + 1, j + 2, 0, 'split'))
+                if i + 1 < n and j < m:
+                    ok = MERGES.get((lab[i], _base(lab[i + 1])))
+                    if ok and toks[j][0] in ok:
+                        steps.append((i + 2, j + 1, 0, 'merge'))
+            for i2, j2, c, move in steps:
+                if d + c < D[i2][j2]:
+                    D[i2][j2] = d + c
+                    back[i2][j2] = (i, j, move, c)
+    if D[n][m] == INF:
+        return [], INF
+
+    moves, i, j = [], n, m
+    while (i, j) != (0, 0):
+        pi, pj, move, c = back[i][j]
+        moves.append((pi, pj, move, c))
+        i, j = pi, pj
+    moves.reverse()
+
+    segs, bad = [], set()
+    for pi, pj, move, c in moves:
+        if move == 'del':       # no phone to read: pi can be n
+            bad.update((len(segs) - 1, len(segs)))
+            continue
+        t0, t1, _ = phones[pi]
+        if move == 'sil':
+            segs.append(Seg('$', t0, t1))
+        elif move == 'skip':
+            segs.append(Seg('?', t0, t1, usable=False))
+            bad.update((len(segs) - 2, len(segs)))
+        elif move == 'match':
+            sym, st = toks[pj]
+            segs.append(Seg(sym, t0, t1, st, usable=(c == 0)))
+        elif move == 'split':
+            tm = t0 + SPLIT_AT * (t1 - t0)
+            segs.append(Seg(toks[pj][0], t0, tm, toks[pj][1], split=True))
+            segs.append(Seg(toks[pj + 1][0], tm, t1, toks[pj + 1][1]))
+        else:  # merge
+            sym, st = toks[pj]
+            segs.append(Seg(sym, t0, phones[pi + 1][1], st))
+    for k in bad:
+        if 0 <= k < len(segs):
+            segs[k].usable = False
+    return segs, D[n][m] / max(1, m)
+
+
+def refine_splits(segs, x, sr):
+    """Move each CH/JH split to the frication onset: the first 5 ms frame,
+    20-80% into the phone, whose energy above 3 kHz reaches half the phone's
+    maximum.  Splits without such a frame keep SPLIT_AT."""
+    n = int(0.005 * sr)
+    freq = np.fft.rfftfreq(n, 1 / sr)
+    for k in range(len(segs) - 1):
+        s, nxt = segs[k], segs[k + 1]
+        if not s.split:
+            continue
+        a, b = int(round(s.t0 * sr)), int(round(nxt.t1 * sr))
+        hf = []
+        for p in range(a, b - n + 1, n):
+            spec = np.abs(np.fft.rfft(as_float(x[p:p + n]))) ** 2
+            hf.append(float(spec[freq >= 3000].sum()))
+        if not hf or max(hf) <= 0:
+            continue
+        top = max(hf)
+        for idx, e in enumerate(hf):
+            off = idx * n
+            if 0.2 * (b - a) <= off <= 0.8 * (b - a) and e >= 0.5 * top:
+                s.t1 = nxt.t0 = (a + off) / sr
+                break
