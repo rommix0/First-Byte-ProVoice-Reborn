@@ -529,5 +529,40 @@ class Packing(unittest.TestCase):
         self.assertEqual(B.font_symbols(fake_donor()[('SPEECH_HDR', 256)]), ['$', 'a', 's'])
 
 
+class Cli(unittest.TestCase):
+    def test_refuses_voice_folders(self):
+        import fbvbuild as B
+        for p in ('dist', 'dist/Voices', 'test32/Voice32', 'build/standalone/Voices'):
+            with self.assertRaises(SystemExit):
+                B.check_out(os.path.join(PROJECT, p))
+        B.check_out(os.path.join(PROJECT, 'build', 'voicebuild'))
+
+    def test_speaker_tag_and_names(self):
+        import fbvbuild as B
+        self.assertEqual(B.speaker_tag(r'C:\x\cmu_us_bdl_arctic'), 'BDL')
+        self.assertEqual(B.speaker_tag('/data/My Voice!'), 'MYVO')
+        self.assertEqual(B.SUFFIX[(22050, 16)], '_2K6')
+        self.assertEqual(B.SUFFIX[(11025, 8)], '_1K8')
+
+    def test_median_f0(self):
+        import fbvbuild as B
+        y, _ = voiced_signal(22050, 110, 1.0)
+        self.assertAlmostEqual(B.median_f0(y, 22050), 110, delta=2)
+
+    def test_load_drops_front_end_symbols_outside_the_font(self):
+        # ESNA2K6's dictionary writes 'chauffeur' with an F, which is not
+        # one of its 47 phonemes: the utterance is dropped, not the build
+        import fbvbuild as B
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, 'wav'))
+            with open(os.path.join(d, 'wav', 'u.TextGrid'), 'w') as f:
+                f.write(TEXTGRID)
+            utts, dropped = B.load(d, ['u'], {'u': r"h\'YF"}, {}, US)
+        self.assertEqual(utts, [])
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual(dropped[0][0], 'u')
+        self.assertIn("'F'", dropped[0][1])
+
+
 if __name__ == '__main__':
     unittest.main()

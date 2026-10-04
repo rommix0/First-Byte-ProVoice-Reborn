@@ -13,15 +13,26 @@ font and its .INI in Voices\\ with the donor's dictionaries, a copy of the
 engine and speak.exe to try it, check renders in wav\\, and report.txt.
 Design: docs/superpowers/specs/2026-10-03-voice-builder-design.md
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction
+import argparse
+import json
+import os
+import re
 import struct
+import subprocess
+import sys
 
 import numpy as np
+import soundfile as sf
 from scipy.signal import resample_poly
 
+import fbvalign as A
+import fbvunits as U
 from fbvalign import as_float
+from fbvconv import read_pe_resources, write_pe
 from fbvunits import MARK_AT
+from get_pitchmarks import get_pitchmarks, repair
 
 TARGET_RMS = 0.11        # median vowel level (ESNA2K6's vowels: about 3600/32768)
 PEAK_MAX = 0.97          # no sample reaches full scale
@@ -152,3 +163,278 @@ def pack(donor, L, R, utts, rate, bits, pitch, description, ref_level):
     if ver:
         out[(10, 'VERSIONNUMBER')] = ver[:6] + description.encode('latin-1')
     return out, dict(lists=len(set(demi)), records=len(inst), pcm=len(pcm), gain=gain, empty=empty)
+
+
+# ---------------------------------------------------------------- pipeline
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# folders that hold (or hard-link to) the real voices: never an output
+PROTECTED = [os.path.join(PROJECT, p) for p in ('dist', 'test32', os.path.join('build', 'standalone'))]
+SUFFIX = {(22050, 16): '_2K6', (11025, 8): '_1K8', (11025, 16): '_1K6', (22050, 8): '_2K8',
+          (8000, 8): '_8K8', (8000, 16): '_8K6'}
+RATE_NAME = {8000: '8kHz', 11025: '11kHz', 22050: '22kHz'}
+HARVARD = ['The birch canoe slid on the smooth planks.', 'Glue the sheet to the dark blue background.',
+           "It's easy to tell the depth of a well.", 'These days a chicken leg is a rare dish.',
+           'Rice is often served in round bowls.']
+N_HELD_OUT = 10
+
+
+def check_out(path):
+    p = os.path.normcase(os.path.abspath(path))
+    for q in PROTECTED:
+        q = os.path.normcase(os.path.abspath(q))
+        if p == q or p.startswith(q + os.sep):
+            raise SystemExit(f'{path}: inside {q}, which holds real voices; choose another --out')
+
+
+def speaker_tag(corpus):
+    """BDL for cmu_us_bdl_arctic, else the folder name's first 4 letters/digits."""
+    base = os.path.basename(os.path.normpath(corpus))
+    m = re.match(r'cmu_us_(\w+?)_arctic', base, re.I)
+    return re.sub(r'[^A-Za-z0-9]', '', m.group(1) if m else base).upper()[:4] or 'VOIC'
+
+
+def median_f0(y, sr):
+    """Median autocorrelation F0 of the energetic 40 ms frames of y."""
+    y = np.asarray(y, float)
+    n, f = int(0.04 * sr), []
+    hop = n // 2
+    frames = [y[i:i + n] for i in range(0, len(y) - n, hop)]
+    e = np.array([np.sum(fr ** 2) for fr in frames])
+    if not len(e) or not np.any(e > 0):
+        return 0.0
+    th = 0.1 * np.median(e[e > 0])
+    lo, hi = int(sr / 400), int(sr / 50)
+    for fr, en in zip(frames, e):
+        if en < th:
+            continue
+        s = fr - fr.mean()
+        ac = np.correlate(s, s, 'full')[n - 1:]
+        T = lo + int(np.argmax(ac[lo:hi]))
+        if ac[T] > 0.5 * ac[0]:
+            f.append(sr / T)
+    return float(np.median(f)) if f else 0.0
+
+
+def phonetics(corpus, ids, cache, engine, donor):
+    """Cached mode-1 phonetics of every transcript ({uid: string})."""
+    path = os.path.join(cache, 'phon.json')
+    tag = os.path.basename(donor).upper()
+    have = {}
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8') as f:
+            have = json.load(f)
+    if have.get('_donor') != tag or not all(i in have for i in ids):
+        fe = os.path.join(cache, 'frontend')
+        A.stage_engine(engine, fe)
+        A.copy_font(donor, os.path.join(fe, 'Voices'))
+        voice = os.path.splitext(tag)[0]
+        print(f'front-end: {len(ids)} transcripts through {voice}')
+        lines = A.transcribe(os.path.join(fe, 'speak.exe'), voice, [A.read_text(corpus, i) for i in ids])
+        have = dict(zip(ids, lines), _donor=tag)
+        A.fresh(path)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(have, f, indent=0)
+    return have
+
+
+def pitch_marks(corpus, ids, cache):
+    """Cached raw ZFF marks of every utterance ({uid: int64 array})."""
+    path = os.path.join(cache, 'marks.npz')
+    have = {}
+    if os.path.isfile(path):
+        with np.load(path) as z:                 # closed again before the file is rewritten
+            have = {k: z[k] for k in z.files}
+    todo = [i for i in ids if i not in have]
+    for n, uid in enumerate(todo):
+        if n % 100 == 0:
+            print(f'pitch marks: {n}/{len(todo)}')
+        x, sr = sf.read(A.wav_path(corpus, uid), dtype='int16')
+        have[uid] = get_pitchmarks(as_float(x), sr)
+    if todo:
+        A.fresh(path)
+        np.savez(path, **have)
+    return have
+
+
+def load(corpus, ids, phon, marks, symbols):
+    """Aligned utterances with repaired pitch marks, and the dropped ones."""
+    utts, dropped, sr0 = [], [], None
+    for uid in ids:
+        phones = A.read_textgrid(os.path.join(corpus, 'wav', uid + '.TextGrid'))
+        unknown = sorted({p[2] for p in phones if not A.known_label(p[2])})
+        if unknown:
+            raise ValueError(f'{uid}: phone labels the alignment tables do not cover: {unknown}')
+        if any(p[2] == 'spn' for p in phones):
+            dropped.append((uid, 'spn (noise) in the TextGrid'))
+            continue
+        try:
+            toks = A.parse_phonetics(phon[uid], symbols)
+        except ValueError as e:
+            # the donor's dictionary can write a symbol its font lacks
+            # (ESNA2K6: 'chauffeur' -> SoF'R); such a line cannot be aligned
+            dropped.append((uid, f'front-end output: {str(e).split(" in ")[0]}'))
+            continue
+        segs, cost = A.align(phones, toks)
+        if cost > A.MAX_COST:
+            dropped.append((uid, f'alignment cost {cost:.2f}'))
+            continue
+        x, sr = sf.read(A.wav_path(corpus, uid), dtype='int16')
+        if x.ndim != 1:
+            raise ValueError(f'{uid}: not mono')
+        sr0 = sr0 or sr
+        if sr != sr0:
+            raise ValueError(f'{uid}: {sr} Hz, the corpus is {sr0} Hz')
+        A.refine_splits(segs, x, sr)
+        spans = [(int(s.t0 * sr), int(s.t1 * sr)) for s in segs if s.sym in U.VOICED]
+        utts.append(U.Utt(uid, x, sr, segs, repair(marks[uid], spans)))
+    return utts, dropped
+
+
+def write_font(font_dir, name, res, description, donor, engine):
+    """<font_dir>/Voices/<name>.DLL + .INI + the donor's dictionaries, and the
+    engine and speak.exe beside Voices.  Returns the font path."""
+    check_out(font_dir)
+    A.stage_engine(engine, font_dir)
+    voices = os.path.join(font_dir, 'Voices')
+    path = os.path.join(voices, name + '.DLL')
+    A.fresh(path)
+    write_pe(res, path)
+    if read_pe_resources(path) != res:
+        raise RuntimeError(f'{path}: PE round trip mismatch')
+    A.copy_font(donor, voices, with_font=False)
+    _, default = A.font_dictionaries(donor)
+    ini = os.path.join(voices, name + '.INI')
+    A.fresh(ini)
+    with open(ini, 'w', encoding='latin-1') as f:
+        f.write('[SpeechFont]\n')
+        if default:
+            f.write(f'DefaultDictionary={default}\n')
+        f.write(f'Description={description}\n')
+    return path
+
+
+def render_check(font_dir, name, sentences, bits, target_f0):
+    """Render `sentences` with the new font; returns the check results."""
+    speak = os.path.join(font_dir, 'speak.exe')
+    wdir = os.path.join(font_dir, 'wav')
+    os.makedirs(wdir, exist_ok=True)
+    errors, audio, clipped, sr = [], [], 0, None
+    for i, text in enumerate(sentences):
+        path = os.path.join(wdir, f'check{i:02d}.wav')
+        A.fresh(path)
+        r = subprocess.run([speak, '-o', path, name, text], capture_output=True)
+        if r.returncode:
+            errors.append(f'{text!r}: {r.stderr.decode("latin-1").strip()}')
+            continue
+        y, sr = sf.read(path, dtype='int16')
+        if not len(y):
+            errors.append(f'{text!r}: no audio')
+            continue
+        top = 32767 if bits == 16 else 32512       # 8-bit 255 reads as 32512
+        clipped += int(np.sum((y <= -32767) | (y >= top)))
+        audio.append(as_float(y))
+    f0 = median_f0(np.concatenate(audio), sr) if audio else 0.0
+    ok_f0 = target_f0 > 0 and abs(f0 / target_f0 - 1) <= 0.05
+    return dict(errors=errors, rendered=len(audio), total=len(sentences), clipped=clipped,
+                f0=f0, ok=not errors and not clipped and ok_f0)
+
+
+def held_out(utts, L, R, corpus):
+    """Transcripts of utterances no chosen unit comes from (the least used if
+    fewer than N_HELD_OUT are unused)."""
+    used = Counter(u.uid for T in (L, R) for u in T.values() if u.uid)
+    order = sorted((used[u.uid], u.uid) for u in utts)
+    return [A.read_text(corpus, uid) for _, uid in order[:N_HELD_OUT]], sum(1 for n, _ in order if n == 0)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('corpus', help='folder with wav/<id>.wav, .txt, .TextGrid')
+    ap.add_argument('--name', help='font name, 1-8 characters A-Z 0-9 _ (default e.g. BDL_2K6)')
+    ap.add_argument('--rate', type=int, default=22050, choices=(8000, 11025, 22050))
+    ap.add_argument('--bits', type=int, default=16, choices=(8, 16))
+    ap.add_argument('--donor', default=os.path.join(PROJECT, 'dist', 'Voices', 'ESNA2K6.DLL'),
+                    help='font whose front-end (rules, dictionaries, prosody) the new font uses')
+    ap.add_argument('--engine', default=os.path.join(PROJECT, 'dist'),
+                    help='folder with FBVTV32.DLL and a speak.exe that has -t')
+    ap.add_argument('--out', default=os.path.join(PROJECT, 'build', 'voicebuild'))
+    a = ap.parse_args(argv)
+
+    check_out(a.out)
+    tag = speaker_tag(a.corpus)
+    name = (a.name or tag + SUFFIX[(a.rate, a.bits)]).upper()
+    if not re.fullmatch(r'[A-Z0-9_]{1,8}', name):
+        raise SystemExit(f'font name {name!r}: 1-8 characters A-Z 0-9 _')
+    cache = os.path.join(a.out, 'cache', tag)
+    font_dir = os.path.join(a.out, name)
+    os.makedirs(cache, exist_ok=True)
+
+    donor = read_pe_resources(a.donor)
+    symbols = font_symbols(donor[('SPEECH_HDR', 256)])
+    P = struct.unpack_from('<I', donor[('SPEECH_HDR', 256)], 4)[0]
+    if len(symbols) != P or symbols[0] != '$' or any(len(s) != 1 for s in symbols):
+        raise SystemExit(f'{a.donor}: phoneme list {symbols} is not a one-character set starting with $')
+    lacking = A.compat_symbols() - set(symbols)
+    if lacking:
+        raise SystemExit(f'{a.donor}: lacks phonemes the alignment tables use: {sorted(lacking)}')
+
+    ids = A.list_corpus(a.corpus)
+    phon = phonetics(a.corpus, ids, cache, a.engine, a.donor)
+    marks = pitch_marks(a.corpus, ids, cache)
+    utts, dropped = load(a.corpus, ids, phon, marks, symbols)
+    if not utts:
+        raise SystemExit('no usable utterances')
+    shift = U.phase_shift(utts)
+    for u in utts:
+        u.starts = u.starts + shift
+    print(f'{len(utts)} utterances aligned, {len(dropped)} dropped; period starts moved {shift} samples')
+
+    st = U.phone_stats(utts)
+    L, R = U.select(utts, st)
+    dl, dr = donor_tables(donor, symbols)
+    L, cov_l = U.fill(L, 0, symbols, dl)
+    R, cov_r = U.fill(R, 1, symbols, dr)
+    pitch = pitch_field(a.rate, st.f0)
+    vowel_levels = [st.level[v] for v in st.level if v in U.VOWELS]
+    description = f'{tag} ({os.path.basename(os.path.normpath(a.corpus))}) ' \
+                  f'{RATE_NAME[a.rate]} {a.bits}-Bit Font (fbvbuild)'
+    res, info = pack(donor, L, R, utts, a.rate, a.bits, pitch, description, float(np.median(vowel_levels)))
+    path = write_font(font_dir, name, res, description, a.donor, a.engine)
+
+    held, unused = held_out(utts, L, R, a.corpus)
+    chk = render_check(font_dir, name, held + HARVARD, a.bits, st.f0)
+
+    worst = sorted({_key(u): u for T in (L, R) for u in T.values() if u.source == 'direct'}.values(),
+                   key=lambda u: -u.score)[:20]
+    by_uid = {u.uid: u for u in utts}
+    rep = [f'font      {path} ({os.path.getsize(path)} bytes)',
+           f'format    {a.rate} Hz {a.bits}-bit; base pitch field {pitch} '
+           f'(speaker median F0 {st.f0:.1f} Hz); overall gain {info["gain"]:.2f}',
+           f'donor     {a.donor}',
+           f'corpus    {a.corpus}: {len(ids)} utterances, {len(utts)} used, {len(dropped)} dropped',
+           f'units     {info["lists"]} lists, {info["records"]} records, {info["pcm"]} PCM bytes'
+           + (f', {info["empty"]} empty (silence)' if info['empty'] else ''),
+           f'coverage  L: {dict(cov_l)}', f'          R: {dict(cov_r)}', '',
+           f'check     {chk["rendered"]}/{chk["total"]} sentences rendered '
+           f'({N_HELD_OUT} held out, {unused} corpus utterances unused); '
+           f'median F0 {chk["f0"]:.1f} Hz vs {st.f0:.1f}; {chk["clipped"]} full-scale samples: '
+           + ('PASS' if chk['ok'] else 'FAIL')]
+    rep += [f'  error: {e}' for e in chk['errors']]
+    rep += ['', 'worst-scoring units (listen to these first):']
+    for u in worst:
+        s0, s1 = u.recs[0][0], u.recs[-1][1]
+        rep.append(f'  {u.pair[0]}->{u.pair[1]}  {u.uid} {s0 / by_uid[u.uid].sr:.3f}-'
+                   f'{s1 / by_uid[u.uid].sr:.3f} s  score {u.score:.2f}')
+    rep += ['', 'dropped utterances:'] + [f'  {uid}: {why}' for uid, why in dropped]
+    rp = os.path.join(font_dir, 'report.txt')
+    A.fresh(rp)
+    with open(rp, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(rep) + '\n')
+    print('\n'.join(rep[:9]))
+    print(f'report: {rp}')
+    return 0 if chk['ok'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
