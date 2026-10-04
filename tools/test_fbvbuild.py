@@ -563,6 +563,68 @@ class Cli(unittest.TestCase):
         self.assertEqual(dropped[0][0], 'u')
         self.assertIn("'F'", dropped[0][1])
 
+    @staticmethod
+    def _corpus(root, name, text, n):
+        """A one-utterance corpus root/name/wav/u.{txt,wav} (n samples)."""
+        d = os.path.join(root, name)
+        os.makedirs(os.path.join(d, 'wav'), exist_ok=True)
+        with open(os.path.join(d, 'wav', 'u.txt'), 'w') as f:
+            f.write(text)
+        sf.write(os.path.join(d, 'wav', 'u.wav'), np.zeros(n, np.int16), 16000, subtype='PCM_16')
+        return d
+
+    def test_phonetics_cache_is_per_corpus_and_transcript(self):
+        import contextlib, io
+        from unittest import mock
+        import fbvbuild as B
+        calls = []
+
+        def transcribe(exe, voice, texts):
+            calls.append(list(texts))
+            return ['P:' + t for t in texts]
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(B.A, 'stage_engine'), mock.patch.object(B.A, 'copy_font'), \
+                mock.patch.object(B.A, 'transcribe', transcribe):
+            cache, donor = os.path.join(d, 'cache'), os.path.join(d, 'ESNA2K6.DLL')
+            os.mkdir(cache)
+            one = self._corpus(d, 'one', 'hello one', 10)
+            two = self._corpus(d, 'two', 'hello two', 10)
+            self.assertEqual(B.phonetics(one, ['u'], cache, d, donor)['u'], 'P:hello one')
+            self.assertEqual(B.phonetics(one, ['u'], cache, d, donor)['u'], 'P:hello one')
+            self.assertEqual(calls, [['hello one']])                # served from the cache
+            self.assertEqual(B.phonetics(two, ['u'], cache, d, donor)['u'], 'P:hello two')
+            self.assertEqual(calls[-1], ['hello two'])               # same uid, other corpus
+            self._corpus(d, 'two', 'hello again', 10)
+            self.assertEqual(B.phonetics(two, ['u'], cache, d, donor)['u'], 'P:hello again')
+            self.assertEqual(len(calls), 3)                          # edited transcript
+
+    def test_pitch_marks_cache_is_per_corpus_and_wav(self):
+        import contextlib, io
+        from unittest import mock
+        import fbvbuild as B
+        calls = []
+
+        def marks(x, sr):
+            calls.append(len(x))
+            return np.array([0, len(x)], np.int64)
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(B, 'get_pitchmarks', marks):
+            cache = os.path.join(d, 'cache')
+            os.mkdir(cache)
+            one = self._corpus(d, 'one', 'x', 100)
+            two = self._corpus(d, 'two', 'x', 200)
+            self.assertEqual(list(B.pitch_marks(one, ['u'], cache)['u']), [0, 100])
+            self.assertEqual(list(B.pitch_marks(one, ['u'], cache)['u']), [0, 100])
+            self.assertEqual(calls, [100])                           # served from the cache
+            self.assertEqual(list(B.pitch_marks(two, ['u'], cache)['u']), [0, 200])
+            self._corpus(d, 'two', 'x', 300)                          # re-recorded: new size
+            self.assertEqual(list(B.pitch_marks(two, ['u'], cache)['u']), [0, 300])
+            w = os.path.join(two, 'wav', 'u.wav')
+            st = os.stat(w)
+            os.utime(w, ns=(st.st_atime_ns, st.st_mtime_ns + 10 ** 9))   # same size, touched
+            B.pitch_marks(two, ['u'], cache)
+            self.assertEqual(calls, [100, 200, 300, 300])
+
 
 if __name__ == '__main__':
     unittest.main()

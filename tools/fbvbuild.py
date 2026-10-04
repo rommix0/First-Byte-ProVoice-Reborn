@@ -216,45 +216,68 @@ def median_f0(y, sr):
     return float(np.median(f)) if f else 0.0
 
 
+def _corpus_id(corpus):
+    # the cache folder is named by speaker_tag, which two corpora can share
+    # (and ARCTIC uids repeat across speakers), so each cache records its corpus
+    return os.path.normcase(os.path.abspath(corpus))
+
+
 def phonetics(corpus, ids, cache, engine, donor):
-    """Cached mode-1 phonetics of every transcript ({uid: string})."""
+    """Cached mode-1 phonetics of every transcript ({uid: string}).  The cache
+    belongs to one corpus and donor (else it is discarded) and keeps each
+    line's text, so an edited transcript is transcribed again."""
     path = os.path.join(cache, 'phon.json')
     tag = os.path.basename(donor).upper()
+    texts = {i: A.read_text(corpus, i) for i in ids}
     have = {}
     if os.path.isfile(path):
         with open(path, encoding='utf-8') as f:
-            have = json.load(f)
-    if have.get('_donor') != tag or not all(i in have for i in ids):
+            old = json.load(f)
+        if old.get('_donor') == tag and old.get('_corpus') == _corpus_id(corpus):
+            have = old.get('lines', {})
+    todo = [i for i in ids if i not in have or have[i][0] != texts[i]]
+    if todo:
         fe = os.path.join(cache, 'frontend')
         A.stage_engine(engine, fe)
         A.copy_font(donor, os.path.join(fe, 'Voices'))
         voice = os.path.splitext(tag)[0]
-        print(f'front-end: {len(ids)} transcripts through {voice}')
-        lines = A.transcribe(os.path.join(fe, 'speak.exe'), voice, [A.read_text(corpus, i) for i in ids])
-        have = dict(zip(ids, lines), _donor=tag)
+        print(f'front-end: {len(todo)} transcripts through {voice}')
+        lines = A.transcribe(os.path.join(fe, 'speak.exe'), voice, [texts[i] for i in todo])
+        have.update({i: [texts[i], ln] for i, ln in zip(todo, lines)})
         A.fresh(path)
         with open(path, 'w', encoding='utf-8') as f:
-            json.dump(have, f, indent=0)
-    return have
+            json.dump(dict(_donor=tag, _corpus=_corpus_id(corpus), lines=have), f, indent=0)
+    return {i: have[i][1] for i in ids}
 
 
 def pitch_marks(corpus, ids, cache):
-    """Cached raw ZFF marks of every utterance ({uid: int64 array})."""
+    """Cached raw ZFF marks of every utterance ({uid: int64 array}).  The cache
+    belongs to one corpus (else it is discarded); a uid's marks are reused
+    only while its wav keeps the size and mtime they were computed from."""
     path = os.path.join(cache, 'marks.npz')
-    have = {}
+    have, stamps = {}, {}
     if os.path.isfile(path):
         with np.load(path) as z:                 # closed again before the file is rewritten
-            have = {k: z[k] for k in z.files}
-    todo = [i for i in ids if i not in have]
+            meta = json.loads(str(z['_meta'])) if '_meta' in z.files else {}
+            if meta.get('corpus') == _corpus_id(corpus):
+                stamps = meta['stamps']
+                have = {k: z[k] for k in z.files if k != '_meta'}
+    now = {}
+    for uid in ids:
+        s = os.stat(A.wav_path(corpus, uid))
+        now[uid] = [s.st_size, s.st_mtime_ns]
+    todo = [i for i in ids if i not in have or stamps.get(i) != now[i]]
     for n, uid in enumerate(todo):
         if n % 100 == 0:
             print(f'pitch marks: {n}/{len(todo)}')
         x, sr = sf.read(A.wav_path(corpus, uid), dtype='int16')
         have[uid] = get_pitchmarks(as_float(x), sr)
+        stamps[uid] = now[uid]
     if todo:
         A.fresh(path)
-        np.savez(path, **have)
-    return have
+        meta = json.dumps(dict(corpus=_corpus_id(corpus), stamps=stamps))
+        np.savez(path, _meta=np.array(meta), **have)
+    return {i: have[i] for i in ids}
 
 
 def load(corpus, ids, phon, marks, symbols):
