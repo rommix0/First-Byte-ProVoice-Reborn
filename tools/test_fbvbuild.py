@@ -367,6 +367,64 @@ class Selection(unittest.TestCase):
         out, _ = U.fill({('a', 'd'): u1}, 0, syms, {})
         self.assertEqual(out[('a', 't')].source, 'class')        # d stands in for t
 
+    def test_select_prefers_the_better_token(self):
+        import dataclasses
+        import fbvunits as U
+        good = synthetic_utt()
+        bad = dataclasses.replace(synthetic_utt(), uid='u2')
+        # Same audio, but every other period start moved 20 samples (about 16%
+        # of a 128-sample period): irregular periods, which W['jit'] penalises.
+        bad.starts = bad.starts + np.where(np.arange(len(bad.starts)) % 2, 20, 0)
+        st = U.phone_stats([good, bad])
+        sc = {}
+        for u in (good, bad):
+            cuts = U.cut_points(u, 1)
+            self.assertGreaterEqual(cuts[1] - cuts[0], 0.005 * u.sr)    # both halves pass the 5 ms minimum
+            self.assertGreaterEqual(cuts[2] - cuts[1], 0.005 * u.sr)
+            sc[u.uid] = U.score(u, 1, cuts, st)
+        self.assertLess(sc['u1'], sc['u2'])
+        for order in ([bad, good], [good, bad]):         # the order must not matter
+            L, R = U.select(order, st)
+            self.assertEqual(L[('a', 's')].uid, 'u1')
+            self.assertAlmostEqual(L[('a', 's')].score, sc['u1'])
+
+    def test_fill_right_side(self):
+        import fbvunits as U
+        syms = ['$', 'a', 's', 't']
+        # R table: the unit is the half of b, the other side is a.
+        u1 = U.Unit('x', [(0, 10, False)], (0, 1.0, 10, 1.0), 1.0, ('a', 's'))
+        u2 = U.Unit('x', [(10, 20, False)], (10, 1.0, 20, 1.0), 2.0, ('$', 's'))
+        table = {('a', 's'): u1, ('$', 's'): u2, ('a', '$'): U.SILENCE}
+        donor = {(a, b): 10 * i + j for i, a in enumerate(syms) for j, b in enumerate(syms)}
+        donor[('t', 's')] = donor[('a', 's')]          # same list, same own phoneme s
+        out, n = U.fill(table, 1, syms, donor)
+        self.assertEqual(len(out), 16)
+        self.assertEqual(out[('t', 's')].source, 'donor')
+        self.assertEqual(out[('t', 's')].recs, u1.recs)
+        self.assertEqual(out[('s', 's')].source, 'fallback')    # a and $ are both too far from s
+        self.assertEqual(out[('s', 's')].recs, u1.recs)         # best-scoring s half
+        self.assertIs(out[('a', '$')], U.SILENCE)               # own phoneme $ on side 1
+        self.assertEqual(out[('a', 't')].source, 'fallback')    # no t units: s is within CLASS_MAX of t (3.0)
+        self.assertEqual(out[('a', 't')].recs, u1.recs)
+        self.assertEqual(n['direct'], 2)
+
+    def test_fill_by_class_right_side(self):
+        import fbvunits as U
+        syms = ['$', 'a', 'd', 't']
+        u1 = U.Unit('x', [(0, 10, False)], (0, 1.0, 10, 1.0), 1.0, ('d', 'a'))
+        out, _ = U.fill({('d', 'a'): u1}, 1, syms, {})
+        self.assertEqual(out[('t', 'a')].source, 'class')        # d stands in for t as the left context
+        self.assertEqual(out[('t', 'a')].recs, u1.recs)
+
+    def test_fill_phoneme_without_units(self):
+        import fbvunits as U
+        syms = ['$', 'a', 'd', 't']
+        u1 = U.Unit('x', [(0, 10, False)], (0, 1.0, 10, 1.0), 1.0, ('d', 'a'))
+        out, _ = U.fill({('d', 'a'): u1}, 0, syms, {})
+        self.assertEqual(out[('t', 'a')].source, 'fallback')     # no t units: d's best unit
+        self.assertEqual(out[('t', 'a')].recs, u1.recs)
+        self.assertIs(out[('a', 'a')], U.SILENCE)                # a has none, d is too far from a
+
 
 if __name__ == '__main__':
     unittest.main()
