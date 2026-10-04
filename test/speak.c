@@ -1,11 +1,15 @@
 /* Speak text aloud, or save it as a WAV file, with FBVTV32.DLL.
 
      speak [-o out.wav] [-p ms] VOICE text...
+     speak -t VOICE < lines.txt
 
    -p sets the pause after each sentence (parameter 22; default 500 ms,
-   -1 = the original engine's pauses).  The engine is loaded from speak.exe's
-   own folder (then the usual DLL search path); it finds its voices in the
-   Voices folder beside it. */
+   -1 = the original engine's pauses).  -t prints the phonetics of each
+   input line instead (TextToPhonetics mode 1: dictionary style, no
+   intonation), one line out per line in; tools/fbvbuild.py uses it to
+   label a speech corpus with a voice's own front-end.  The engine is
+   loaded from speak.exe's own folder (then the usual DLL search path); it
+   finds its voices in the Voices folder beside it. */
 #include <windows.h>
 #include <mmsystem.h>
 #include <stdio.h>
@@ -34,14 +38,16 @@ int main(int argc, char **argv)
 {
     const char *wav = NULL;
     LONG pause = 500;
-    int a = 1;
-    for (; a + 1 < argc && argv[a][0] == '-' && argv[a][1] && !argv[a][2]; a += 2) {
-        if (argv[a][1] == 'o') wav = argv[a + 1];
-        else if (argv[a][1] == 'p') pause = atol(argv[a + 1]);
+    int phon = 0, a = 1;
+    while (a < argc && argv[a][0] == '-' && argv[a][1] && !argv[a][2]) {
+        if (argv[a][1] == 't') { phon = 1; a++; }
+        else if (a + 1 < argc && argv[a][1] == 'o') { wav = argv[a + 1]; a += 2; }
+        else if (a + 1 < argc && argv[a][1] == 'p') { pause = atol(argv[a + 1]); a += 2; }
         else break;
     }
-    if (argc - a < 2) {
-        fprintf(stderr, "usage: speak [-o out.wav] [-p ms] VOICE text...\n");
+    if (argc - a < (phon ? 1 : 2)) {
+        fprintf(stderr, "usage: speak [-o out.wav] [-p ms] VOICE text...\n"
+                        "       speak -t VOICE < lines.txt\n");
         return 2;
     }
 
@@ -72,6 +78,20 @@ int main(int argc, char **argv)
     if (status < 0 && status != -200) {           /* -200: voice without its dictionary */
         fprintf(stderr, "cannot open voice %s (error %d)\n", argv[a - 1], status);
         return 1;
+    }
+    if (phon) {
+        /* parameter 22 stays unset: mode 1 is wanted exactly as the
+           original engine produces it */
+        static char line[8192];               /* TextToPhonetics takes < 8192 chars */
+        while (fgets(line, sizeof line, stdin)) {
+            line[strcspn(line, "\r\n")] = 0;
+            LPSTR p = line[0] ? TextToPhonetics(scb, line, 1) : NULL;
+            puts(p ? p : "");
+            if (p) FreePhoneticsBuffer(p);
+        }
+        CloseSpeech(scb);
+        free(text);
+        return 0;
     }
     if (SetSpeechParameter(scb, 22, pause))
         fprintf(stderr, "sentence pause %ld ignored (-1..10000 ms)\n", pause);
