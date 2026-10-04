@@ -311,5 +311,62 @@ class Geometry(unittest.TestCase):
         self.assertAlmostEqual(float(np.median(fr)), U.PEAK_AT, delta=0.03)
 
 
+class Selection(unittest.TestCase):
+    def test_stats_and_features(self):
+        import fbvunits as U
+        u = synthetic_utt()
+        st = U.phone_stats([u])
+        self.assertEqual(set(st.half), {'a', 's'})
+        self.assertAlmostEqual(st.half['a'], 0.1)
+        self.assertAlmostEqual(st.f0, 125, delta=1)
+        self.assertEqual(set(u.feat), {1, 2})
+        self.assertEqual(u.feat[1][0].shape, (12,))
+
+    def test_select_synthetic(self):
+        import fbvunits as U
+        u = synthetic_utt()
+        st = U.phone_stats([u])
+        L, R = U.select([u], st)
+        self.assertEqual(set(L), {('$', 'a'), ('a', 's'), ('s', '$')})
+        self.assertIs(L[('$', 'a')], U.SILENCE)
+        self.assertIs(R[('s', '$')], U.SILENCE)
+        recs = L[('a', 's')].recs
+        self.assertTrue(all(v for _, _, v in recs[:-1]))
+        self.assertEqual(recs[-1], (4672, 4800, False))     # last pulse 4672; 4800 is no start
+        self.assertEqual(recs[0][0], 3136)
+        self.assertTrue(all(r[1] == n[0] for r, n in zip(recs, recs[1:])))   # contiguous
+        self.assertTrue(all(not v for _, _, v in R[('a', 's')].recs))
+        self.assertEqual(R[('a', 's')].recs[0][0], 4800)
+        self.assertEqual(R[('$', 'a')].recs[0], (1600, 1728, True))
+        s0, g0, s1, g1 = L[('a', 's')].gain
+        self.assertEqual((s0, s1), (3136, 6000))
+        self.assertAlmostEqual(g0, 1.0)
+
+    def test_fill(self):
+        import fbvunits as U
+        syms = ['$', 'a', 's', 't']
+        u1 = U.Unit('x', [(0, 10, False)], (0, 1.0, 10, 1.0), 1.0, ('a', 's'))
+        u2 = U.Unit('x', [(10, 20, False)], (10, 1.0, 20, 1.0), 2.0, ('a', '$'))
+        table = {('a', 's'): u1, ('a', '$'): u2, ('$', 'a'): U.SILENCE}
+        donor = {(a, b): 10 * i + j for i, a in enumerate(syms) for j, b in enumerate(syms)}
+        donor[('a', 't')] = donor[('a', 's')]          # the donor shares these two lists
+        out, n = U.fill(table, 0, syms, donor)
+        self.assertEqual(len(out), 16)
+        self.assertEqual(out[('a', 't')].source, 'donor')
+        self.assertEqual(out[('a', 't')].recs, u1.recs)
+        self.assertEqual(out[('a', 'a')].source, 'fallback')    # nearest context too far
+        self.assertEqual(out[('a', 'a')].recs, u1.recs)         # best-scoring a half
+        self.assertIs(out[('s', 'a')], U.SILENCE)               # no s units at all
+        self.assertIs(out[('$', 's')], U.SILENCE)
+        self.assertEqual(n['direct'], 2)
+
+    def test_fill_by_class(self):
+        import fbvunits as U
+        syms = ['$', 'a', 'd', 't']
+        u1 = U.Unit('x', [(0, 10, False)], (0, 1.0, 10, 1.0), 1.0, ('a', 'd'))
+        out, _ = U.fill({('a', 'd'): u1}, 0, syms, {})
+        self.assertEqual(out[('a', 't')].source, 'class')        # d stands in for t
+
+
 if __name__ == '__main__':
     unittest.main()
