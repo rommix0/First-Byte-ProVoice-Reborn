@@ -104,3 +104,27 @@ target `regen`).
 | `tools/dicconv.py SRC.DIC DST.DIC`            | 16-bit dictionary → 32-bit                                                               |
 | `tools/dosport.py VOICE DST.DLL DONOR.DLL`    | DOS voice (`sbaitso`, `st22male`, `st22female`) → 32-bit, using a ProVoice voice's rules |
 | `tools/mkvoices.py SRC DEST [--reg FILE.reg]` | Voice directory → `Voices` folder with `.INI` settings                                   |
+
+## Building a voice from recordings
+
+`tools/fbvbuild.py` makes a new speech font from a phone-aligned corpus in
+the CMU ARCTIC layout (`wav/<id>.wav`, `.txt`, `.TextGrid`):
+
+```sh
+python tools/fbvbuild.py C:/path/to/cmu_us_bdl_arctic
+python tools/fbvbuild.py C:/path/to/cmu_us_bdl_arctic --rate 11025 --bits 8
+```
+
+The front-end (letter-to-sound rules, dictionaries, prosody) comes from a
+donor font (`--donor`, default ESNA2K6). The demi-diphone units are cut from
+the recordings: each transcript runs through the donor's own rules
+(`speak -t`), is aligned to the TextGrid, and is cut at ZFF pitch marks
+(`tools/get_pitchmarks.py`). The result, with a copy of the engine to try it,
+goes to `build/voicebuild/<NAME>/`; `report.txt` there lists coverage, check
+results and the units to listen to first. Copy `Voices/<NAME>.DLL` and
+`.INI` into `dist/Voices` yourself once you like it.
+
+The front-end phonetics and pitch marks are cached in
+`build/voicebuild/cache/<SPEAKER>/`, tied to the corpus path, transcripts and
+wav sizes and dates, so a second run is much faster. Utterances whose
+phonetics use a symbol the font lacks are dropped; `report.txt` says which.
