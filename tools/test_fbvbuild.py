@@ -80,5 +80,101 @@ class PitchMarks(unittest.TestCase):
             self.assertRegex(ln, r'^\d+\.\d{6}\t\d+\.\d$')
 
 
+TEXTGRID = '''File type = "ooTextFile"
+Object class = "TextGrid"
+
+xmin = 0
+xmax = 0.5
+tiers? <exists>
+size = 2
+item []:
+    item [1]:
+        class = "IntervalTier"
+        name = "words"
+        xmin = 0
+        xmax = 0.5
+        intervals: size = 1
+        intervals [1]:
+            xmin = 0.0
+            xmax = 0.5
+            text = "hi"
+    item [2]:
+        class = "IntervalTier"
+        name = "phones"
+        xmin = 0
+        xmax = 0.5
+        intervals: size = 3
+        intervals [1]:
+            xmin = 0.0
+            xmax = 0.1
+            text = ""
+        intervals [2]:
+            xmin = 0.1
+            xmax = 0.25
+            text = "HH"
+        intervals [3]:
+            xmin = 0.25
+            xmax = 0.5
+            text = "AY1"
+'''
+ENGINE = os.path.join(PROJECT, 'dist')
+DONOR = os.path.join(ENGINE, 'Voices', 'ESNA2K6.DLL')
+
+
+class Corpus(unittest.TestCase):
+    def test_read_textgrid_phones(self):
+        import fbvalign as A
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'x.TextGrid')
+            with open(p, 'w') as f:
+                f.write(TEXTGRID)
+            self.assertEqual(A.read_textgrid(p), [(0.0, 0.1, ''), (0.1, 0.25, 'HH'), (0.25, 0.5, 'AY1')])
+            self.assertEqual(A.read_textgrid(p, 'words'), [(0.0, 0.5, 'hi')])
+
+    def test_list_corpus(self):
+        import fbvalign as A
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, 'wav'))
+            for stem, exts in (('b', ('.wav', '.txt', '.TextGrid')), ('a', ('.wav', '.txt', '.TextGrid'))):
+                for e in exts:
+                    open(os.path.join(d, 'wav', stem + e), 'w').close()
+            self.assertEqual(A.list_corpus(d), ['a', 'b'])
+            os.remove(os.path.join(d, 'wav', 'b.txt'))
+            with self.assertRaisesRegex(ValueError, r'^b: missing \.txt'):
+                A.list_corpus(d)
+
+    def test_parse_phonetics_mode1(self):
+        import fbvalign as A
+        toks = A.parse_phonetics(r"\'cH&%vD%d\'endZ&Tr\'eL", US)
+        self.assertEqual(''.join(s for s, _ in toks), 'cH&%vD%dendZ&TreL')
+        self.assertEqual([s for s, st in toks if st], ['c', 'e', 'e'])
+
+    def test_parse_phonetics_skips_commands(self):
+        import fbvalign as A
+        toks = A.parse_phonetics(r"\116H  \^  \'cH& \^  \105H  %v \D250M ", US)
+        self.assertEqual(toks, [('c', True), ('H', False), ('&', False), ('%', False), ('v', False)])
+
+    def test_parse_phonetics_rejects_unknown(self):
+        import fbvalign as A
+        with self.assertRaises(ValueError):
+            A.parse_phonetics('aJb', US)
+
+    @unittest.skipUnless(os.path.isfile(DONOR), 'needs dist/ (sh build.sh)')
+    def test_transcribe_with_staged_engine(self):
+        import fbvalign as A
+        with tempfile.TemporaryDirectory() as d:
+            A.stage_engine(ENGINE, d)
+            A.copy_font(DONOR, os.path.join(d, 'Voices'))
+            self.assertTrue(os.path.isfile(os.path.join(d, 'Voices', 'ENNBKERN.DIC')))
+            out = A.transcribe(os.path.join(d, 'speak.exe'), 'ESNA2K6',
+                               ['Author of the danger trail.', 'Church judge.'])
+        self.assertEqual(out, [r"\'cH&%vD%d\'endZ&Tr\'eL", r"TS\'RTSdZ\'^dZ"])
+
+    @unittest.skipUnless(os.path.isfile(DONOR), 'needs dist/ (sh build.sh)')
+    def test_font_dictionaries(self):
+        import fbvalign as A
+        self.assertEqual(A.font_dictionaries(DONOR), ('ENNBKERN.DIC', 'FBVN_EN.DIC'))
+
+
 if __name__ == '__main__':
     unittest.main()
