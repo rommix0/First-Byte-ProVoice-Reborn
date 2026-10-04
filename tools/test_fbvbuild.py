@@ -250,5 +250,66 @@ class Align(unittest.TestCase):
         self.assertEqual(segs[0].t1, segs[1].t0)
 
 
+def synthetic_utt():
+    """$ (0-0.1 s), voiced 'a' at 125 Hz (0.1-0.3), noise 's' (0.3-0.45), $ (to 0.55)."""
+    import fbvalign as A
+    import fbvunits as U
+    sr = 16000
+    rng = np.random.default_rng(1)
+    v, pulses = voiced_signal(sr, 125, 0.2)
+    x = np.concatenate([np.zeros(1600), v, rng.normal(0, 0.06, 2400), np.zeros(1600)])
+    x16 = np.round(x * 32767).astype(np.int16)
+    segs = [A.Seg('$', 0.0, 0.1), A.Seg('a', 0.1, 0.3, True), A.Seg('s', 0.3, 0.45), A.Seg('$', 0.45, 0.55)]
+    starts = (pulses + 1600).astype(np.int64)            # 1600, 1728, ... 4672
+    return U.Utt('u1', x16, sr, segs, starts)
+
+
+class Geometry(unittest.TestCase):
+    def test_phone_distance(self):
+        import fbvunits as U
+        self.assertEqual(U.phone_distance('t', 't'), 0)
+        self.assertEqual(U.phone_distance('T', 't'), 0.5)
+        self.assertLess(U.phone_distance('d', 't'), U.phone_distance('d', 'S'))
+        self.assertLess(U.phone_distance('i', 'I'), U.phone_distance('i', 'a'))
+        self.assertGreaterEqual(U.phone_distance('a', 's'), 10)
+        self.assertEqual(U.phone_distance('a', '$'), 20)
+
+    def test_span_records_voiced(self):
+        import fbvunits as U
+        starts = np.array([100, 200, 300, 400], np.int64)
+        r = U.span_records(starts, 100, 450, True, 16000)
+        self.assertEqual(r, [(100, 200, True), (200, 300, True), (300, 400, True), (400, 450, False)])
+
+    def test_span_records_unvoiced_chunks(self):
+        import fbvunits as U
+        r = U.span_records(np.array([], np.int64), 0, 500, False, 16000)   # chunk = 144
+        self.assertEqual(r, [(0, 144, False), (144, 288, False), (288, 432, False), (432, 500, False)])
+        r = U.span_records(np.array([], np.int64), 0, 330, False, 16000)   # rest 42 < 48: merged
+        self.assertEqual(r, [(0, 144, False), (144, 330, False)])
+        self.assertEqual(U.span_records(np.array([], np.int64), 5, 5, False, 16000), [])
+
+    def test_span_records_rejects_implausible_periods(self):
+        import fbvunits as U
+        starts = np.array([0, 10, 1000], np.int64)         # 10 samples: 1600 Hz
+        r = U.span_records(starts, 0, 1000, True, 16000)
+        self.assertFalse(any(v for _, _, v in r))
+
+    def test_cut_points(self):
+        import fbvunits as U
+        u = synthetic_utt()
+        self.assertEqual(U.cut_points(u, 0), (1600, 1600, 3136))   # $ -> a: mid a snapped
+        self.assertEqual(U.cut_points(u, 1), (3136, 4800, 6000))   # a -> s: boundary raw
+        self.assertEqual(U.cut_points(u, 2), (6000, 7200, 7200))   # s -> $
+
+    def test_phase_shift(self):
+        import fbvunits as U
+        u = synthetic_utt()
+        u.starts = u.starts - 30                 # marks well before the pulses
+        u.starts = u.starts + U.phase_shift([u])
+        fr = [np.argmax(np.abs(u.x[a:b].astype(float))) / (b - a)
+              for a, b in zip(u.starts[1:-2], u.starts[2:-1])]
+        self.assertAlmostEqual(float(np.median(fr)), U.PEAK_AT, delta=0.03)
+
+
 if __name__ == '__main__':
     unittest.main()
