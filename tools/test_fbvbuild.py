@@ -426,5 +426,108 @@ class Selection(unittest.TestCase):
         self.assertIs(out[('a', 'a')], U.SILENCE)                # a has none, d is too far from a
 
 
+def fake_donor():
+    hdr = struct.pack('<7I', 0x16, 3, 11025, 8, 50, 0, 2) + b'$\na\ns\n\0'
+    return {('SPEECH_HDR', 256): hdr, ('DEMI', 258): struct.pack('<18I', *range(18)),
+            ('INST', 400): b'\0' * 16, ('PCMD', 500): b'\0', ('DELTA_TABLE', 1): b'xx',
+            ('RULE', 300): b'rules', (10, 'VERSIONNUMBER'): b'\x02\x00\x01\x00\x00\x00Old voice.',
+            (10, 'NUMINSTRESOURCES'): b'\x01\x00', (10, 'NUMPCMRESOURCES'): b'\x01\x00'}
+
+
+def inst_lists(res):
+    inst = res[('INST', 400)]
+    recs = [struct.unpack_from('<4I', inst, 16 * i) for i in range(len(inst) // 16)]
+    demi = struct.unpack(f'<{len(res[("DEMI", 258)]) // 4}I', res[('DEMI', 258)])
+    lists = {}
+    for i in set(demi):
+        out, j = [], i
+        while True:
+            out.append(recs[j])
+            j += 1
+            if recs[j - 1][0] & 0x100:
+                break
+        lists[i] = out
+    return demi, lists
+
+
+class Packing(unittest.TestCase):
+    def setUp(self):
+        import fbvunits as U
+        sr = 16000
+        t = np.arange(int(0.5 * sr)) / sr
+        x = np.round(0.25 * np.sin(2 * np.pi * 200 * t) * 32767).astype(np.int16)
+        self.utt = U.Utt('u1', x, sr, [], np.array([], np.int64))
+        uv = U.Unit('u1', [(1600, 1760, True), (1760, 1920, True)], (1600, 1.0, 1920, 1.0), 0.0, ('a', 's'))
+        uu = U.Unit('u1', [(4800, 4944, False)], (4800, 1.0, 4944, 1.0), 0.0, ('a', 's'))
+        syms = ['$', 'a', 's']
+        self.L = {(a, b): U.SILENCE for a in syms for b in syms}
+        self.R = dict(self.L)
+        self.L[('a', 's')] = uv
+        self.L[('a', 'a')] = U.Unit(**{**uv.__dict__, 'source': 'donor'})   # same audio, other source
+        self.R[('a', 's')] = uu
+
+    def pack(self, bits=16):
+        import fbvbuild as B
+        return B.pack(fake_donor(), self.L, self.R, [self.utt], 22050, bits, 200, 'Test voice.', 0.1)
+
+    def test_header_and_copied_resources(self):
+        res, info = self.pack()
+        h = res[('SPEECH_HDR', 256)]
+        self.assertEqual(struct.unpack_from('<7I', h), (0x12, 3, 22050, 16, 200, 0, 2))
+        self.assertEqual(h[28:], b'$\na\ns\n\0')
+        self.assertNotIn(('DELTA_TABLE', 1), res)
+        self.assertEqual(res[('RULE', 300)], b'rules')
+        self.assertEqual(res[(10, 'VERSIONNUMBER')], b'\x02\x00\x01\x00\x00\x00Test voice.')
+        self.assertAlmostEqual(info['gain'], 1.1)
+
+    def test_lists(self):
+        res, info = self.pack()
+        demi, lists = inst_lists(res)
+        self.assertEqual(len(demi), 18)
+        self.assertEqual(demi[0], 0)                         # L[$][$]: silence, first
+        sil = lists[0]
+        self.assertEqual(len(sil), 10)
+        self.assertTrue(all(r[1] == 440 for r in sil))       # 220 samples x 2 bytes
+        self.assertEqual(demi[1 * 3 + 2], demi[1 * 3 + 1])   # L[a][s] and L[a][a] share a list
+        for recs in lists.values():
+            self.assertTrue(recs[0][0] & 0x2000)
+            self.assertTrue(all(not (r[0] & 0x2000) for r in recs[1:]))
+            self.assertTrue(all(r[0] & 0x04 for r in recs))
+        voiced = lists[demi[1 * 3 + 2]]
+        self.assertEqual([r[0] for r in voiced], [0x2084, 0x184])
+        for f, ln, off, l2 in voiced:
+            self.assertEqual(ln % 2, 0)
+            self.assertEqual(l2 % 2, 0)
+            self.assertAlmostEqual(l2 / ln, 0.29, delta=0.02)
+            self.assertAlmostEqual(ln / 2, 220.5, delta=1)
+        unv = lists[demi[9 + 1 * 3 + 2]]                     # R[a][s]
+        self.assertEqual([r[0] for r in unv], [0x2104])
+        self.assertEqual(unv[0][3], 0)
+        pcm = np.frombuffer(res[('PCMD', 500)], '<i2')
+        self.assertLess(int(np.abs(pcm.astype(int)).max()), 32767)
+        self.assertEqual(info['lists'], 3)
+
+    def test_eight_bit(self):
+        res, _ = self.pack(bits=8)
+        demi, lists = inst_lists(res)
+        self.assertTrue(all(r[1] == 220 for r in lists[0]))
+        pcm = np.frombuffer(res[('PCMD', 500)], np.uint8)
+        self.assertEqual(int(pcm[0]), 128)
+        self.assertTrue(0 < pcm.min() and pcm.max() < 255)
+
+    def test_pe_round_trip(self):
+        from fbvconv import write_pe, read_pe_resources
+        res, _ = self.pack()
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'T.DLL')
+            write_pe(res, p)
+            self.assertEqual(read_pe_resources(p), res)
+
+    def test_pitch_field_and_symbols(self):
+        import fbvbuild as B
+        self.assertEqual(B.pitch_field(22050, 100.7), 206)      # ESNA2K6: field 205 renders 100.7 Hz
+        self.assertEqual(B.font_symbols(fake_donor()[('SPEECH_HDR', 256)]), ['$', 'a', 's'])
+
+
 if __name__ == '__main__':
     unittest.main()
