@@ -170,6 +170,31 @@ class Corpus(unittest.TestCase):
                                ['Author of the danger trail.', 'Church judge.'])
         self.assertEqual(out, [r"\'cH&%vD%d\'endZ&Tr\'eL", r"TS\'RTSdZ\'^dZ"])
 
+    def test_stage_engine_in_place(self):
+        # the engine folder staged onto itself must not delete its own files
+        import fbvalign as A
+        with tempfile.TemporaryDirectory() as d:
+            for f in ('FBVTV32.DLL', 'speak.exe'):
+                with open(os.path.join(d, f), 'wb') as g:
+                    g.write(b'x' + f.encode())
+            A.stage_engine(d, d)
+            for f in ('FBVTV32.DLL', 'speak.exe'):
+                with open(os.path.join(d, f), 'rb') as g:
+                    self.assertEqual(g.read(), b'x' + f.encode())
+
+    @unittest.skipUnless(os.path.isfile(DONOR), 'needs dist/ (sh build.sh)')
+    def test_copy_font_in_place(self):
+        # copying a font's files into its own folder must leave them intact
+        import shutil
+        import fbvalign as A
+        with tempfile.TemporaryDirectory() as d:
+            names = ['ESNA2K6.DLL', 'ESNA2K6.INI'] + [n for n in A.font_dictionaries(DONOR) if n]
+            for n in names:
+                shutil.copyfile(os.path.join(os.path.dirname(DONOR), n), os.path.join(d, n))
+            sizes = {n: os.path.getsize(os.path.join(d, n)) for n in names}
+            A.copy_font(os.path.join(d, 'ESNA2K6.DLL'), d)
+            self.assertEqual({n: os.path.getsize(os.path.join(d, n)) for n in names}, sizes)
+
     @unittest.skipUnless(os.path.isfile(DONOR), 'needs dist/ (sh build.sh)')
     def test_font_dictionaries(self):
         import fbvalign as A
@@ -248,6 +273,16 @@ class Align(unittest.TestCase):
         A.refine_splits(segs, x, sr)
         self.assertAlmostEqual(segs[0].t1, 0.06, delta=0.0051)
         self.assertEqual(segs[0].t1, segs[1].t0)
+
+    def test_refine_split_clamps_to_the_wav(self):
+        # the TextGrid's last phone may run past the end of the wav
+        import fbvalign as A
+        sr = 16000
+        rng = np.random.default_rng(0)
+        x = np.concatenate([rng.normal(0, 0.001, int(0.06 * sr)), rng.normal(0, 0.3, int(0.0403 * sr))])
+        segs = [A.Seg('T', 0.0, 0.055, split=True), A.Seg('S', 0.055, 0.12)]     # wav ends at 0.1003 s
+        A.refine_splits(segs, x, sr)
+        self.assertAlmostEqual(segs[0].t1, 0.06, delta=0.0051)
 
 
 def synthetic_utt():
@@ -359,6 +394,16 @@ class Selection(unittest.TestCase):
         self.assertIs(out[('s', 'a')], U.SILENCE)               # no s units at all
         self.assertIs(out[('$', 's')], U.SILENCE)
         self.assertEqual(n['direct'], 2)
+
+    def test_fill_does_not_group_play_nothing_slots(self):
+        # donor list 0xFFFF means "play nothing", not one shared list
+        import fbvunits as U
+        syms = ['$', 'a', 's', 't']
+        u1 = U.Unit('x', [(0, 10, False)], (0, 1.0, 10, 1.0), 1.0, ('a', 's'))
+        donor = {(a, b): 10 * i + j for i, a in enumerate(syms) for j, b in enumerate(syms)}
+        donor[('a', 's')] = donor[('a', 't')] = 0xFFFF
+        out, _ = U.fill({('a', 's'): u1}, 0, syms, donor)
+        self.assertNotEqual(out[('a', 't')].source, 'donor')
 
     def test_fill_by_class(self):
         import fbvunits as U
@@ -522,6 +567,27 @@ class Packing(unittest.TestCase):
             p = os.path.join(d, 'T.DLL')
             write_pe(res, p)
             self.assertEqual(read_pe_resources(p), res)
+
+    def test_record_count_limit(self):
+        # index 0xFFFF ends a list early in the engine and a list starting there plays nothing
+        import fbvbuild as B
+        B._check_record_count(0xFFFF)               # records 0..0xFFFE
+        with self.assertRaises(RuntimeError):
+            B._check_record_count(0x10000)
+
+    def test_full_scale_count(self):
+        import fbvbuild as B
+        y16 = np.array([-32767, -32766, 0, 32766, 32767], np.int16)
+        self.assertEqual(B.full_scale(y16, 16), 2)
+        y8 = np.array([-32512, -32511, 0, 32511, 32512, 32767], np.int16)   # 8-bit 1 and 255 after widening
+        self.assertEqual(B.full_scale(y8, 8), 3)
+
+    def test_donor_flags_refused(self):
+        import fbvbuild as B
+        B.check_donor_header(fake_donor()[('SPEECH_HDR', 256)])       # flags 0x16
+        hdr = struct.pack('<I', 0x1e) + fake_donor()[('SPEECH_HDR', 256)][4:]
+        with self.assertRaises(SystemExit):
+            B.check_donor_header(hdr)
 
     def test_pitch_field_and_symbols(self):
         import fbvbuild as B

@@ -95,6 +95,15 @@ def _key(u):
     return (u.uid, tuple(u.recs), u.gain)
 
 
+def _check_record_count(n):
+    """The engine treats INST record index 0xFFFF as "no record": it ends a
+    list early (synth.c) and a list starting there plays nothing (phon.c), so
+    a font holds at most 0xFFFF records (indices 0..0xFFFE)."""
+    if n > 0xFFFF:
+        raise RuntimeError(f'{n} INST records: a font may hold at most 65535 '
+                           '(the engine reads record index 0xFFFF as "no record")')
+
+
 def pack(donor, L, R, utts, rate, bits, pitch, description, ref_level):
     """Font resources: the donor's (minus its units) plus SPEECH_HDR, DEMI,
     INST and PCMD built from the L/R tables.  Units with the same audio share
@@ -146,8 +155,7 @@ def pack(donor, L, R, utts, rate, bits, pitch, description, ref_level):
                         index[k] = index['silence']
                         empty += 1
                 demi.append(index[k])
-    if any(i >= len(inst) for i in demi):            # the engine reads 0xFFFF as "play nothing"
-        raise RuntimeError('DEMI refers past the INST records')
+    _check_record_count(len(inst))
 
     out = {k: v for k, v in donor.items() if k[0] not in DONOR_OWN}
     h = bytearray(hdr)
@@ -337,6 +345,14 @@ def write_font(font_dir, name, res, description, donor, engine):
     return path
 
 
+def full_scale(y, bits):
+    """Count the samples of an int16 render at the format's extremes.  The
+    engine widens 8-bit 1 and 255 (the builder's -127 and +127) to -32512 and
+    +32512; 16-bit extremes are +-32767."""
+    top = 32767 if bits == 16 else 32512
+    return int(np.sum((y <= -top) | (y >= top)))
+
+
 def render_check(font_dir, name, sentences, bits, target_f0):
     """Render `sentences` with the new font; returns the check results."""
     speak = os.path.join(font_dir, 'speak.exe')
@@ -354,8 +370,7 @@ def render_check(font_dir, name, sentences, bits, target_f0):
         if not len(y):
             errors.append(f'{text!r}: no audio')
             continue
-        top = 32767 if bits == 16 else 32512       # 8-bit 255 reads as 32512
-        clipped += int(np.sum((y <= -32767) | (y >= top)))
+        clipped += full_scale(y, bits)
         audio.append(as_float(y))
     f0 = median_f0(np.concatenate(audio), sr) if audio else 0.0
     ok_f0 = target_f0 > 0 and abs(f0 / target_f0 - 1) <= 0.05
@@ -369,6 +384,16 @@ def held_out(utts, L, R, corpus):
     used = Counter(u.uid for T in (L, R) for u in T.values() if u.uid)
     order = sorted((used[u.uid], u.uid) for u in utts)
     return [A.read_text(corpus, uid) for _, uid in order[:N_HELD_OUT]], sum(1 for n, _ in order if n == 0)
+
+
+def check_donor_header(hdr):
+    """Refuse a donor whose SPEECH_HDR flags have 0x8 set: the engine would
+    then read the INST len2 field as a base length (render.c), while the
+    builder writes it as a pitch-mark offset."""
+    flags = struct.unpack_from('<I', hdr, 0)[0]
+    if flags & 0x8:
+        raise SystemExit(f'donor SPEECH_HDR flags {flags:#x} have 0x8 set: its records use len2 as a '
+                         'base length, which the builder does not write; choose another --donor')
 
 
 def main(argv=None):
@@ -394,6 +419,7 @@ def main(argv=None):
     os.makedirs(cache, exist_ok=True)
 
     donor = read_pe_resources(a.donor)
+    check_donor_header(donor[('SPEECH_HDR', 256)])
     symbols = font_symbols(donor[('SPEECH_HDR', 256)])
     P = struct.unpack_from('<I', donor[('SPEECH_HDR', 256)], 4)[0]
     if len(symbols) != P or symbols[0] != '$' or any(len(s) != 1 for s in symbols):

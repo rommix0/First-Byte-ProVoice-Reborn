@@ -47,9 +47,9 @@ Notes for AI agents and contributors. For what the project is and how to build i
   `ENNBKERN.DIC` that way. Build and test `Voices` folders are hard links to
   `test32/Voice32`, so damage spreads.
 - Keep `Monologue 32-bit/Fbvtv32.dll` untouched; tests use the patched copy in `test32/`.
-- The voice builder writes only to `build/voicebuild/` (it refuses `dist/`,
-  `test32/` and `build/standalone/`) and removes a file before rewriting it,
-  so it never writes through a hard link.
+- The voice builder writes to `build/voicebuild/` by default (`--out` changes it). It refuses
+  `dist/`, `test32/` and `build/standalone/` and removes a file before rewriting it, so it
+  never writes through a hard link.
 - Out of scope: PrimoVOX / `fbvox20.dll` (a separate project), the 1992 PRODEMO. A SAPI 5
   wrapper is on hold. The `.INI` `ModeInfo`/`GUID` keys are kept for it.
 

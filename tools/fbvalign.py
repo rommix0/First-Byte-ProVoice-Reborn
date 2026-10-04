@@ -93,6 +93,15 @@ def fresh(path):
         os.remove(path)
 
 
+def copy_file(src, dst):
+    """Copy src over dst (removed first, see fresh).  When both are the same
+    file the copy is skipped: removing dst would delete the source."""
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        return
+    fresh(dst)
+    shutil.copyfile(src, dst)
+
+
 def font_dictionaries(dll):
     """(kernel dictionary, default dictionary) file names a font needs beside
     it: its KERNEL_DIC resource and its .INI's DefaultDictionary (None if absent)."""
@@ -114,8 +123,7 @@ def stage_engine(engine_dir, dest):
         src = os.path.join(engine_dir, f)
         if not os.path.isfile(src):
             raise FileNotFoundError(f'{src} missing: run sh build.sh')
-        fresh(os.path.join(dest, f))
-        shutil.copyfile(src, os.path.join(dest, f))
+        copy_file(src, os.path.join(dest, f))
 
 
 def copy_font(dll, voices, with_font=True):
@@ -131,8 +139,7 @@ def copy_font(dll, voices, with_font=True):
             if f.upper().endswith('.INI'):
                 continue
             raise FileNotFoundError(p)
-        fresh(os.path.join(voices, f))
-        shutil.copyfile(p, os.path.join(voices, f))
+        copy_file(p, os.path.join(voices, f))
 
 
 def transcribe(speak_exe, voice, texts):
@@ -323,7 +330,9 @@ def refine_splits(segs, x, sr):
         s, nxt = segs[k], segs[k + 1]
         if not s.split:
             continue
-        a, b = int(round(s.t0 * sr)), int(round(nxt.t1 * sr))
+        # a TextGrid phone may run past the end of the wav; a frame shorter
+        # than the FFT mask would not fit `freq >= 3000`
+        a, b = int(round(s.t0 * sr)), min(int(round(nxt.t1 * sr)), len(x))
         hf = []
         for p in range(a, b - n + 1, n):
             spec = np.abs(np.fft.rfft(as_float(x[p:p + n]))) ** 2

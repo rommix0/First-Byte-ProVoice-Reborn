@@ -332,7 +332,8 @@ def fill(table, side, symbols, donor):
     out = dict(table)
     groups = defaultdict(list)
     for k, v in donor.items():
-        groups[v].append(k)
+        if v != 0xFFFF:                  # the engine's "play nothing": not one shared list
+            groups[v].append(k)
     best_own = {}
     for k, u in direct.items():
         if k[side] not in best_own or u.score < best_own[k[side]].score:
