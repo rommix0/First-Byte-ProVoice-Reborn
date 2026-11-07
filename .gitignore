@@ -27,3 +27,6 @@ __pycache__/
 
 # logo files
 /logo/
+
+# xtra goodies
+xtras/
