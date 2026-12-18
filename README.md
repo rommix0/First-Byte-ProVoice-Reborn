@@ -50,6 +50,7 @@ For programming against the DLL, see **[API.md](API.md)**.
 | `standalone/`              | Export table (`.def`), resources (`.rc`), global variables; generated                      |
 | `test/`                    | Test programs: `fbvtest` (engine), `playtest` (playback and dialogs), `speak`, `voicetest` |
 | `tools/`                   | Voice/dictionary converters and the decompilation tools                                    |
+| `nvda/`                    | The NVDA add-on: synth driver, 32-bit engine host, packaging                               |
 | `test32/`                  | Scripts for testing against the original engine                                            |
 | `names.txt`, `globals.txt` | Every function and global of the original, with its address                                |
 | `patents/`                 | First Byte's speech patents                                                                |
@@ -128,3 +129,20 @@ The front-end phonetics and pitch marks are cached in
 `build/voicebuild/cache/<SPEAKER>/`, tied to the corpus path, transcripts and
 wav sizes and dates, so a second run is much faster. Utterances whose
 phonetics use a symbol the font lacks are dropped; `report.txt` says which.
+
+## NVDA add-on
+
+`nvda/` makes the engine and every voice in `dist/` an NVDA synthesizer
+("First Byte ProVoice"), with voice, rate, pitch and volume settings:
+
+```sh
+sh build.sh                      # dist/ must be current
+sh nvda/build.sh                 # -> build/nvda/provoice.nvda-addon
+python nvda/test_provoice.py     # the driver outside NVDA, against the build
+```
+
+NVDA is 64-bit since 2026.1 and can't load the 32-bit engine, so the driver
+(`nvda/provoice.py`) runs it in a helper process, `fbvhost.exe`
+(`nvda/fbvhost.c`). The helper renders to memory and pipes 16-bit PCM back,
+and NVDA plays it. The add-on contains First Byte's voices: it is for
+your own use, not for redistribution.

@@ -25,6 +25,11 @@ Notes for AI agents and contributors. For what the project is and how to build i
    (`speak -t`), units are chosen per demi-diphone slot and cut at ZFF pitch
    marks (`tools/get_pitchmarks.py`, by the user). Tests:
    `python -m unittest discover -s tools -p "test_fbvbuild.py"`.
+6. **NVDA add-on.** `nvda/`: a synth driver for 64-bit NVDA. The engine runs in a
+   32-bit helper (`nvda/fbvhost.c`) that pipes PCM back. `sh nvda/build.sh` packages
+   `dist/`; `python nvda/test_provoice.py` tests it with NVDA stubbed. Pitch only
+   changes within engine values 1..13 and speed within -5..13 (measured): the
+   driver maps NVDA's sliders onto those ranges.
 
 ## Rules
 
